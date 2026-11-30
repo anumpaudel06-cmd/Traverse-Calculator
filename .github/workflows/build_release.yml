@@ -1,4 +1,4 @@
-name: Build & Publish Windows EXE + Android APK
+﻿name: Build & Publish Windows EXE + Android APK
 
 on:
   push:
@@ -22,26 +22,41 @@ jobs:
         shell: pwsh
         run: |
           if (!(Test-Path "windows")) { flutter create --platforms=windows . }
-          $cmake = Get-Content "windows/CMakeLists.txt" -Raw
-          if ($cmake -notmatch "traverse_core") {
-            $lines = @(
-              "",
-              "# --- Native C++17 Traverse Core DLL ---",
-              'add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../native" "${CMAKE_CURRENT_BINARY_DIR}/native")',
-              'add_dependencies(${BINARY_NAME} traverse_core)',
-              'add_custom_command(TARGET ${BINARY_NAME} POST_BUILD',
-              '  COMMAND ${CMAKE_COMMAND} -E copy_if_different',
-              '    "$<TARGET_FILE:traverse_core>"',
-              '    "$<TARGET_FILE_DIR:${BINARY_NAME}>/traverse_core.dll"',
-              ')',
-              'install(FILES "$<TARGET_FILE:traverse_core>"',
-              '  DESTINATION "${CMAKE_INSTALL_PREFIX}"',
-              '  COMPONENT Runtime',
-              ')'
+
+          $rootCmakePath = "windows/CMakeLists.txt"
+          $rootCmake = Get-Content $rootCmakePath -Raw
+
+          $nativeLine = 'add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../native" "${CMAKE_CURRENT_BINARY_DIR}/native")'
+
+          if ($rootCmake -notmatch 'add_subdirectory.*native') {
+            $rootCmake = $rootCmake.Replace(
+              'add_subdirectory("runner")',
+              $nativeLine + "`r`nadd_subdirectory(`"runner`")"
             )
-            Add-Content -Path "windows/CMakeLists.txt" -Value $lines
+            Set-Content -Path $rootCmakePath -Value $rootCmake -Encoding UTF8
           }
 
+          if ($rootCmake -notmatch 'add_dependencies\(\$\{BINARY_NAME\} traverse_core\)') {
+            Add-Content -Path $rootCmakePath -Value 'add_dependencies(${BINARY_NAME} traverse_core)'
+          }
+
+          $runnerCmakePath = "windows/runner/CMakeLists.txt"
+
+          $copyLines = @(
+            '',
+            '# Copy native C++ DLL beside the Flutter executable',
+            'add_custom_command(TARGET ${BINARY_NAME} POST_BUILD',
+            '  COMMAND ${CMAKE_COMMAND} -E copy_if_different',
+            '    "$<TARGET_FILE:traverse_core>"',
+            '    "$<TARGET_FILE_DIR:${BINARY_NAME}>/traverse_core.dll"',
+            ')'
+          )
+
+          $runnerCmake = Get-Content $runnerCmakePath -Raw
+
+          if ($runnerCmake -notmatch 'add_custom_command\(TARGET \$\{BINARY_NAME\} POST_BUILD') {
+            Add-Content -Path $runnerCmakePath -Value $copyLines
+          }
       - name: Build Windows 11 64-bit Release EXE
         run: |
           flutter pub get
