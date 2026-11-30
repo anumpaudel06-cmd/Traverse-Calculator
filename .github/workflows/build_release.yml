@@ -1,0 +1,129 @@
+name: Build & Publish Windows EXE + Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Generate Windows scaffold & link native C++17 DLL
+        shell: pwsh
+        run: |
+          if (!(Test-Path "windows")) { flutter create --platforms=windows . }
+          $cmake = Get-Content "windows/CMakeLists.txt" -Raw
+          if ($cmake -notmatch "traverse_core") {
+            $lines = @(
+              "",
+              "# --- Native C++17 Traverse Core DLL ---",
+              'add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../native" "${CMAKE_CURRENT_BINARY_DIR}/native")',
+              'add_dependencies(${BINARY_NAME} traverse_core)',
+              'add_custom_command(TARGET ${BINARY_NAME} POST_BUILD',
+              '  COMMAND ${CMAKE_COMMAND} -E copy_if_different',
+              '    "$<TARGET_FILE:traverse_core>"',
+              '    "$<TARGET_FILE_DIR:${BINARY_NAME}>/traverse_core.dll"',
+              ')',
+              'install(FILES "$<TARGET_FILE:traverse_core>"',
+              '  DESTINATION "${CMAKE_INSTALL_PREFIX}"',
+              '  COMPONENT Runtime',
+              ')'
+            )
+            Add-Content -Path "windows/CMakeLists.txt" -Value $lines
+          }
+
+      - name: Build Windows 11 64-bit Release EXE
+        run: |
+          flutter pub get
+          flutter build windows --release
+
+      - name: Package Windows Portable ZIP (EXE + DLLs)
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath "CTEVT_Traverse_Windows11_x64.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-exe-zip
+          path: CTEVT_Traverse_Windows11_x64.zip
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+
+      - name: Generate Android scaffold & link native C++17 NDK/CMake
+        run: |
+          if [ ! -d "android" ]; then
+            flutter create --platforms=android .
+          fi
+          python3 - << 'EOF'
+          import os, re
+          kts = "android/app/build.gradle.kts"
+          groovy = "android/app/build.gradle"
+          if os.path.exists(kts):
+              txt = open(kts).read()
+              if "externalNativeBuild" not in txt:
+                  patch = 'android {\n    externalNativeBuild {\n        cmake {\n            path = file("../../native/CMakeLists.txt")\n        }\n    }\n'
+                  txt = txt.replace("android {", patch, 1)
+                  txt = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", txt)
+                  open(kts, "w").write(txt)
+          elif os.path.exists(groovy):
+              txt = open(groovy).read()
+              if "externalNativeBuild" not in txt:
+                  patch = 'android {\n    externalNativeBuild {\n        cmake {\n            path "../../native/CMakeLists.txt"\n        }\n    }\n'
+                  txt = txt.replace("android {", patch, 1)
+                  txt = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 24", txt)
+                  open(groovy, "w").write(txt)
+          EOF
+
+      - name: Build Android Release APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+          cp build/app/outputs/flutter-apk/app-release.apk CTEVT_Traverse_Android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: CTEVT_Traverse_Android.apk
+
+  publish-release:
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+
+      - name: Publish GitHub Release with EXE & APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: CTEVT Traverse Computation Software v1.0.${{ github.run_number }}
+          body: |
+            ## Downloads
+            - **Windows 11 (64-bit)**: Download `CTEVT_Traverse_Windows11_x64.zip`, extract all files into a folder, and double-click `traverse_comp_app.exe`.
+            - **Android**: Download and install `CTEVT_Traverse_Android.apk`.
+          files: |
+            release_assets/windows-exe-zip/CTEVT_Traverse_Windows11_x64.zip
+            release_assets/android-apk/CTEVT_Traverse_Android.apk
