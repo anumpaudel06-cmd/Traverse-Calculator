@@ -1,4 +1,4 @@
-﻿name: Build & Publish Windows EXE + Android APK
+﻿name: Build & Publish Rust Windows EXE + Linux AppImage + Android APK
 
 on:
   push:
@@ -14,63 +14,83 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: 'stable'
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Generate Windows scaffold & link native C++17 DLL
+      - name: Build Windows 64-bit Release EXE
+        run: cargo build --release --bin traverse_calculator
+
+      - name: Copy EXE artifact
         shell: pwsh
-        run: |
-          if (!(Test-Path "windows")) { flutter create --platforms=windows . }
-
-          $rootCmakePath = "windows/CMakeLists.txt"
-          $rootCmake = Get-Content $rootCmakePath -Raw
-
-          $nativeLine = 'add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../native" "${CMAKE_CURRENT_BINARY_DIR}/native")'
-
-          if ($rootCmake -notmatch 'add_subdirectory.*native') {
-            $rootCmake = $rootCmake.Replace(
-              'add_subdirectory("runner")',
-              $nativeLine + "`r`nadd_subdirectory(`"runner`")"
-            )
-            Set-Content -Path $rootCmakePath -Value $rootCmake -Encoding UTF8
-          }
-
-          if ($rootCmake -notmatch 'add_dependencies\(\$\{BINARY_NAME\} traverse_core\)') {
-            Add-Content -Path $rootCmakePath -Value 'add_dependencies(${BINARY_NAME} traverse_core)'
-          }
-
-          $runnerCmakePath = "windows/runner/CMakeLists.txt"
-
-          $copyLines = @(
-            '',
-            '# Copy native C++ DLL beside the Flutter executable',
-            'add_custom_command(TARGET ${BINARY_NAME} POST_BUILD',
-            '  COMMAND ${CMAKE_COMMAND} -E copy_if_different',
-            '    "$<TARGET_FILE:traverse_core>"',
-            '    "$<TARGET_FILE_DIR:${BINARY_NAME}>/traverse_core.dll"',
-            ')'
-          )
-
-          $runnerCmake = Get-Content $runnerCmakePath -Raw
-
-          if ($runnerCmake -notmatch 'add_custom_command\(TARGET \$\{BINARY_NAME\} POST_BUILD') {
-            Add-Content -Path $runnerCmakePath -Value $copyLines
-          }
-      - name: Build Windows 11 64-bit Release EXE
-        run: |
-          flutter pub get
-          flutter build windows --release
-
-      - name: Package Windows Portable ZIP (EXE + DLLs)
-        shell: pwsh
-        run: |
-          Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath "CTEVT_Traverse_Windows11_x64.zip" -Force
+        run: Copy-Item "target/release/traverse_calculator.exe" "CTEVT_Traverse_Calculator_Windows_x64.exe"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-exe-zip
-          path: CTEVT_Traverse_Windows11_x64.zip
+          name: windows-exe
+          path: CTEVT_Traverse_Calculator_Windows_x64.exe
+
+  build-linux-appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Linux Release Binary
+        run: cargo build --release --bin traverse_calculator
+
+      - name: Package Linux AppImage
+        run: |
+          mkdir -p /tmp/appdir/usr/bin
+          cp target/release/traverse_calculator /tmp/appdir/usr/bin/traverse_calculator
+          strip /tmp/appdir/usr/bin/traverse_calculator || true
+
+          cat << 'EOF' > /tmp/appdir/AppRun
+          #!/bin/sh
+          SELF=$(readlink -f "$0")
+          HERE=${SELF%/*}
+          exec "${HERE}/usr/bin/traverse_calculator" "$@"
+          EOF
+          chmod +x /tmp/appdir/AppRun
+
+          cat << 'EOF' > /tmp/appdir/traverse_calculator.desktop
+          [Desktop Entry]
+          Type=Application
+          Name=CTEVT Traverse Calculator
+          Comment=Offline Geomatics Closed Traverse Computation Software
+          Exec=traverse_calculator
+          Icon=traverse_calculator
+          Categories=Science;Education;Engineering;
+          Terminal=false
+          EOF
+
+          python3 - << 'EOF'
+          import struct, zlib
+          w, h = 128, 128
+          rows = []
+          for y in range(h):
+              row = bytearray([0])
+              for x in range(w):
+                  if 16 <= x <= 112 and 16 <= y <= 112:
+                      row.extend([255, 255, 255, 255]) if (abs(x-64) < 6 or abs(y-64) < 6) else row.extend([13, 71, 161, 255])
+                  else:
+                      row.extend([13, 71, 161, 255])
+              rows.append(bytes(row))
+          raw = b''.join(rows)
+          def chunk(t, d):
+              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+          open('/tmp/appdir/traverse_calculator.png', 'wb').write(png)
+          EOF
+
+          curl -L -s https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -o /tmp/appimagetool
+          chmod +x /tmp/appimagetool
+          /tmp/appimagetool --appimage-extract >/dev/null 2>&1 || true
+          ARCH=x86_64 ./squashfs-root/AppRun /tmp/appdir CTEVT_Traverse_Calculator-x86_64.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          path: CTEVT_Traverse_Calculator-x86_64.AppImage
 
   build-android:
     runs-on: ubuntu-latest
@@ -82,63 +102,126 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - uses: subosito/flutter-action@v2
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          channel: 'stable'
+          targets: aarch64-linux-android,armv7-linux-androideabi
 
-      - name: Generate Android scaffold & link native C++17 NDK/CMake
+      - name: Setup Android NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 27 & Build Tools 34
         run: |
-          if [ ! -d "android" ]; then
-            flutter create --platforms=android .
-          fi
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "ndk;27.1.12297006" "build-tools;34.0.0" "platforms;android-34"
+
+      - name: Build Multi-ABI Signed Android APK
+        run: |
+          NDK_BIN="$ANDROID_SDK_ROOT/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          BUILD_TOOLS="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          PLATFORM_JAR="$ANDROID_SDK_ROOT/platforms/android-34/android.jar"
+
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android24-clang"
+          export CC_aarch64_linux_android="$NDK_BIN/aarch64-linux-android24-clang"
+          export AR_aarch64_linux_android="$NDK_BIN/llvm-ar"
+
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi24-clang"
+          export CC_armv7_linux_androideabi="$NDK_BIN/armv7a-linux-androideabi24-clang"
+          export AR_armv7_linux_androideabi="$NDK_BIN/llvm-ar"
+
+          cargo build --release --lib --target aarch64-linux-android
+          cargo build --release --lib --target armv7-linux-androideabi
+
+          mkdir -p /tmp/apkbuild/res/mipmap-xxxhdpi /tmp/apkbuild/lib/arm64-v8a /tmp/apkbuild/lib/armeabi-v7a
           python3 - << 'EOF'
-          import os, re
-          kts = "android/app/build.gradle.kts"
-          groovy = "android/app/build.gradle"
-          if os.path.exists(kts):
-              txt = open(kts).read()
-              if "externalNativeBuild" not in txt:
-                  patch = 'android {\n    externalNativeBuild {\n        cmake {\n            path = file("../../native/CMakeLists.txt")\n        }\n    }\n'
-                  txt = txt.replace("android {", patch, 1)
-                  txt = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", txt)
-                  open(kts, "w").write(txt)
-          elif os.path.exists(groovy):
-              txt = open(groovy).read()
-              if "externalNativeBuild" not in txt:
-                  patch = 'android {\n    externalNativeBuild {\n        cmake {\n            path "../../native/CMakeLists.txt"\n        }\n    }\n'
-                  txt = txt.replace("android {", patch, 1)
-                  txt = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 24", txt)
-                  open(groovy, "w").write(txt)
+          import struct, zlib
+          w, h = 128, 128
+          rows = []
+          for y in range(h):
+              row = bytearray([0])
+              for x in range(w):
+                  if 16 <= x <= 112 and 16 <= y <= 112:
+                      row.extend([255, 255, 255, 255]) if (abs(x-64) < 6 or abs(y-64) < 6) else row.extend([13, 71, 161, 255])
+                  else:
+                      row.extend([13, 71, 161, 255])
+              rows.append(bytes(row))
+          raw = b''.join(rows)
+          def chunk(t, d):
+              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw)) + chunk(b'IEND', b'')
+          open('/tmp/apkbuild/res/mipmap-xxxhdpi/ic_launcher.png', 'wb').write(png)
           EOF
 
-      - name: Build Android Release APK
-        run: |
-          flutter pub get
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk CTEVT_Traverse_Android.apk
+          cp target/aarch64-linux-android/release/libtraverse_calculator.so /tmp/apkbuild/lib/arm64-v8a/
+          cp target/armv7-linux-androideabi/release/libtraverse_calculator.so /tmp/apkbuild/lib/armeabi-v7a/
+          "$NDK_BIN/llvm-strip" /tmp/apkbuild/lib/arm64-v8a/libtraverse_calculator.so /tmp/apkbuild/lib/armeabi-v7a/libtraverse_calculator.so
+
+          cat << 'EOF' > /tmp/apkbuild/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="np.edu.ctevt.traverse_calculator"
+              android:versionCode="2"
+              android:versionName="2.0.0">
+              <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+              <application
+                  android:label="CTEVT Traverse"
+                  android:icon="@mipmap/ic_launcher"
+                  android:hasCode="false"
+                  android:extractNativeLibs="true">
+                  <activity
+                      android:name="android.app.NativeActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout">
+                      <meta-data
+                          android:name="android.app.lib_name"
+                          android:value="traverse_calculator" />
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          "$BUILD_TOOLS/aapt2" compile --dir /tmp/apkbuild/res -o /tmp/apkbuild/res.zip
+          "$BUILD_TOOLS/aapt2" link -o /tmp/apkbuild/base.apk -I "$PLATFORM_JAR" --manifest /tmp/apkbuild/AndroidManifest.xml /tmp/apkbuild/res.zip
+          (cd /tmp/apkbuild && python3 -c "
+          import zipfile
+          with zipfile.ZipFile('base.apk', 'a', zipfile.ZIP_DEFLATED) as z:
+              z.write('lib/arm64-v8a/libtraverse_calculator.so')
+              z.write('lib/armeabi-v7a/libtraverse_calculator.so')
+          ")
+          "$BUILD_TOOLS/zipalign" -p -f 4 /tmp/apkbuild/base.apk /tmp/apkbuild/aligned.apk
+          keytool -genkeypair -v -keystore /tmp/apkbuild/release.keystore -alias ctevt -keyalg RSA -keysize 2048 -validity 10000 -storepass ctevt2026 -keypass ctevt2026 -dname "CN=CTEVT Traverse, O=CTEVT, C=NP"
+          "$BUILD_TOOLS/apksigner" sign --ks /tmp/apkbuild/release.keystore --ks-pass pass:ctevt2026 --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true --out CTEVT_Traverse_Calculator.apk /tmp/apkbuild/aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose CTEVT_Traverse_Calculator.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: CTEVT_Traverse_Android.apk
+          path: CTEVT_Traverse_Calculator.apk
 
   publish-release:
-    needs: [build-windows, build-android]
+    needs: [build-windows, build-linux-appimage, build-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: release_assets
 
-      - name: Publish GitHub Release with EXE & APK
+      - name: Publish GitHub Release (Rust v2.0)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: CTEVT Traverse Computation Software v1.0.${{ github.run_number }}
+          tag_name: v2.0.${{ github.run_number }}-rust
+          name: CTEVT Traverse Calculator (Rust) v2.0.${{ github.run_number }}
           body: |
-            ## Downloads
-            - **Windows 11 (64-bit)**: Download `CTEVT_Traverse_Windows11_x64.zip`, extract all files into a folder, and double-click `traverse_comp_app.exe`.
-            - **Android**: Download and install `CTEVT_Traverse_Android.apk`.
+            ## Pure Rust Release Downloads
+            - **Windows (64-bit)**: `CTEVT_Traverse_Calculator_Windows_x64.exe`
+            - **Linux (x86_64 AppImage)**: `CTEVT_Traverse_Calculator-x86_64.AppImage` (`chmod +x` and run)
+            - **Android (arm64-v8a + armeabi-v7a, signed v1/v2/v3)**: `CTEVT_Traverse_Calculator.apk`
           files: |
-            release_assets/windows-exe-zip/CTEVT_Traverse_Windows11_x64.zip
-            release_assets/android-apk/CTEVT_Traverse_Android.apk
+            release_assets/windows-exe/CTEVT_Traverse_Calculator_Windows_x64.exe
+            release_assets/linux-appimage/CTEVT_Traverse_Calculator-x86_64.AppImage
+            release_assets/android-apk/CTEVT_Traverse_Calculator.apk
