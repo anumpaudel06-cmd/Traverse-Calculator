@@ -1,0 +1,81 @@
+{
+  "name": "TraverseCalculator",
+  "version": "1.0.0",
+  "private": true,
+  "main": "electron/main.cjs",
+  "scripts": {
+    "android": "react-native run-android",
+    "ios": "react-native run-ios",
+    "lint": "eslint .",
+    "start": "react-native start",
+    "test": "jest",
+    "typecheck": "tsc --noEmit",
+    "web:dev": "vite",
+    "web:build": "vite build",
+    "electron:linux": "vite build && electron-builder --linux AppImage",
+    "electron:win": "vite build && electron-builder --win portable"
+  },
+  "dependencies": {
+    "@react-native/new-app-screen": "0.88.1",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-safe-area-context": "^5.5.2",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.2",
+    "@babel/preset-env": "^7.25.3",
+    "@babel/runtime": "^7.25.0",
+    "@react-native-community/cli": "20.2.0",
+    "@react-native-community/cli-platform-android": "20.2.0",
+    "@react-native-community/cli-platform-ios": "20.2.0",
+    "@react-native/babel-preset": "0.88.1",
+    "@react-native/eslint-config": "0.88.1",
+    "@react-native/jest-preset": "0.88.1",
+    "@react-native/metro-config": "0.88.1",
+    "@react-native/typescript-config": "0.88.1",
+    "@types/jest": "^29.5.13",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0",
+    "eslint": "^8.19.0",
+    "jest": "^29.6.3",
+    "prettier": "2.8.8",
+    "react-dom": "19.3.0",
+    "react-native-web": "^0.21.4",
+    "react-test-renderer": "19.3.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.0.0"
+  },
+  "build": {
+    "appId": "np.edu.ctevt.traversecalculator",
+    "productName": "Traverse Calculator",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*"
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Science",
+      "icon": "electron/icon.png",
+      "artifactName": "Traverse_Calculator-x86_64.AppImage"
+    },
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "icon": "electron/icon.png",
+      "artifactName": "Traverse_Calculator_Windows_x64.exe"
+    }
+  },
+  "engines": {
+    "node": ">= 22.11.0"
+  }
+}
