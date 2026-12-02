@@ -1,6 +1,8 @@
 {
   "name": "TraverseCalculator",
   "version": "1.0.0",
+  "description": "Offline Geomatics Traverse Computation Software",
+  "author": "CTEVT Survey Engineering",
   "private": true,
   "main": "electron/main.cjs",
   "scripts": {
@@ -12,8 +14,8 @@
     "typecheck": "tsc --noEmit",
     "web:dev": "vite",
     "web:build": "vite build",
-    "electron:linux": "vite build && electron-builder --linux AppImage",
-    "electron:win": "vite build && electron-builder --win portable"
+    "electron:linux": "vite build && electron-builder --linux AppImage --publish never",
+    "electron:win": "vite build && electron-builder --win portable --publish never"
   },
   "dependencies": {
     "@react-native/new-app-screen": "0.88.1",
