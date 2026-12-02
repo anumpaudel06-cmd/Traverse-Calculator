@@ -1,7 +1,10 @@
 use eframe::egui;
 
 use crate::engine::format_dms;
-use crate::models::{AdjustmentMethod, AngleType, ObsDirection, TraverseDirection, TraverseResult};
+use crate::models::{
+    AdjustmentMethod, AngleType, AppVersion, ObsDirection, TraverseDirection, TraverseResult,
+    TraverseType,
+};
 
 fn fs(v: f64, decimals: usize) -> String {
     if v >= 0.0 {
@@ -11,9 +14,19 @@ fn fs(v: f64, decimals: usize) -> String {
     }
 }
 
-fn step_card(ui: &mut egui::Ui, num: usize, title: &str, lines: &[String]) {
+fn step_card(ui: &mut egui::Ui, num: usize, title: &str, lines: &[String], dark_mode: bool) {
+    let bg = if dark_mode {
+        egui::Color32::from_rgb(28, 32, 40)
+    } else {
+        egui::Color32::WHITE
+    };
+    let heading_color = if dark_mode {
+        egui::Color32::from_rgb(100, 181, 246)
+    } else {
+        egui::Color32::from_rgb(13, 71, 161)
+    };
     egui::Frame::group(ui.style())
-        .fill(egui::Color32::WHITE)
+        .fill(bg)
         .inner_margin(egui::Margin::same(12.0))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -21,7 +34,7 @@ fn step_card(ui: &mut egui::Ui, num: usize, title: &str, lines: &[String]) {
                 egui::RichText::new(format!("{num}. {title}"))
                     .strong()
                     .size(15.0)
-                    .color(egui::Color32::from_rgb(13, 71, 161)),
+                    .color(heading_color),
             );
             ui.separator();
             for l in lines {
@@ -38,26 +51,27 @@ fn step_card(ui: &mut egui::Ui, num: usize, title: &str, lines: &[String]) {
     ui.add_space(8.0);
 }
 
-pub fn render_steps_tab(ui: &mut egui::Ui, result: &TraverseResult) {
+pub fn render_steps_tab(ui: &mut egui::Ui, result: &TraverseResult, dark_mode: bool) {
     let stns = &result.stations;
     let n = stns.len();
     let p = result.decimal_places;
+    let u = result.distance_unit.abbr();
     let is_bowditch = result.adjustment_method == AdjustmentMethod::Bowditch;
     let is_defl = result.angle_type == AngleType::Deflection;
+    let is_new = result.version_used == AppVersion::New;
 
     let dms = |deg: f64, wrap: bool| format_dms(deg, wrap, !wrap && is_defl);
 
     let obs_terms: String = stns
         .iter()
-        .map(|s| format!("{}: {}", s.station_name, dms(s.obs_angle_deg, false)))
+        .map(|s| format!("{}: {}", s.station_name, s.obs_angle_dms))
         .collect::<Vec<_>>()
         .join(" + ");
     let step1 = vec![
         format!("Observed Angles: {obs_terms}"),
         format!(
             "Σ Observed Angles = {} ({:.6}°)",
-            dms(result.sum_obs_angles_deg, false),
-            result.sum_obs_angles_deg
+            result.sum_obs_dms, result.sum_obs_angles_deg
         ),
     ];
 
@@ -77,47 +91,101 @@ pub fn render_steps_tab(ui: &mut egui::Ui, result: &TraverseResult) {
                 "-360° 00' 00.00\" (Anticlockwise)".to_string()
             }
         }
+        AngleType::Bearing | AngleType::Azimuth => {
+            "Direct Bearing / Azimuth input (no angle-sum closure)".to_string()
+        }
     };
-    let step2 = vec![
-        format!("Theoretical Sum = {theo_formula}"),
-        format!(
-            "Angular Misclosure (e_α) = {} - {}",
-            dms(result.sum_obs_angles_deg, false),
-            dms(result.theoretical_angle_sum_deg, false)
-        ),
-        format!(
-            "e_α = {} ({}\")",
-            dms(result.angular_misclosure_deg, false),
-            fs(result.angular_misclosure_sec, 2)
-        ),
-    ];
+    let step2 = if is_new {
+        vec![
+            format!("Theoretical Sum = {theo_formula}"),
+            format!(
+                "Angular Misclosure (Theoretical − Observed) = {} − {} = {} ({}\")",
+                result.theoretical_sum_dms,
+                result.sum_obs_dms,
+                result.misclosure_dms,
+                fs(result.theoretical_minus_observed_sec, 2)
+            ),
+            format!(
+                "Allowable Tolerance = ±{:.2}\" → {}",
+                result.allowable_misclosure_sec,
+                if result.angular_pass { "PASS" } else { "FAIL" }
+            ),
+        ]
+    } else {
+        vec![
+            format!("Theoretical Sum = {theo_formula}"),
+            format!(
+                "Angular Misclosure (e_α) = {} - {}",
+                dms(result.sum_obs_angles_deg, false),
+                dms(result.theoretical_angle_sum_deg, false)
+            ),
+            format!(
+                "e_α = {} ({}\")",
+                dms(result.angular_misclosure_deg, false),
+                fs(result.angular_misclosure_sec, 2)
+            ),
+        ]
+    };
 
-    let step3 = vec![
-        format!(
-            "c_α = -e_α / N = -({}\") / {n} = {}\" per station",
-            fs(result.angular_misclosure_sec, 2),
-            fs(-result.angular_misclosure_sec / n as f64, 3)
-        ),
-        format!("c_α (DMS) = {}", dms(result.angle_correction_per_stn_deg, false)),
-    ];
+    let step3 = if is_new {
+        vec![
+            format!(
+                "(a) Exact equal correction = ({}\") / {n} = {}\" per angle",
+                fs(result.theoretical_minus_observed_sec, 2),
+                fs(result.exact_corr_per_angle_sec, 3)
+            ),
+            format!(
+                "(b) Whole-second distributed corrections = {:?}",
+                result.whole_corr_distribution
+            ),
+        ]
+    } else {
+        vec![
+            format!(
+                "c_α = -e_α / N = -({}\") / {n} = {}\" per station",
+                fs(result.angular_misclosure_sec, 2),
+                fs(-result.angular_misclosure_sec / n as f64, 3)
+            ),
+            format!("c_α (DMS) = {}", dms(result.angle_correction_per_stn_deg, false)),
+        ]
+    };
 
     let mut step4: Vec<String> = stns
         .iter()
         .map(|s| {
-            format!(
-                "{:<8}: {} + ({}) = {}",
-                s.station_name,
-                dms(s.obs_angle_deg, false),
-                dms(s.angle_correction_deg, false),
-                s.corr_angle_dms
-            )
+            if is_new {
+                format!(
+                    "{:<8}: Obs {} | Exact: {} ({}\") | Whole: {} ({:+}s)",
+                    s.station_name,
+                    s.obs_angle_dms,
+                    s.corr_angle_exact_dms,
+                    fs(s.exact_angle_corr_sec, 2),
+                    s.corr_angle_whole_dms,
+                    s.whole_angle_corr_sec
+                )
+            } else {
+                format!(
+                    "{:<8}: {} + ({}) = {}",
+                    s.station_name,
+                    dms(s.obs_angle_deg, false),
+                    dms(s.angle_correction_deg, false),
+                    s.corr_angle_dms
+                )
+            }
         })
         .collect();
-    step4.push(format!(
-        "Check Σ Corrected Angles = {} (Exact Theoretical = {})",
-        dms(result.sum_corr_angles_deg, false),
-        dms(result.theoretical_angle_sum_deg, false)
-    ));
+    if is_new {
+        step4.push(format!(
+            "Sum (Exact) = {}  |  Sum (Whole-Second) = {}  |  Theoretical = {}",
+            result.sum_corr_exact_dms, result.sum_corr_whole_dms, result.theoretical_sum_dms
+        ));
+    } else {
+        step4.push(format!(
+            "Check Σ Corrected Angles = {} (Exact Theoretical = {})",
+            dms(result.sum_corr_angles_deg, false),
+            dms(result.theoretical_angle_sum_deg, false)
+        ));
+    }
 
     let step5 = vec![format!(
         "Line {}: β₁ = {} ({:.6}°)",
@@ -128,7 +196,9 @@ pub fn render_steps_tab(ui: &mut egui::Ui, result: &TraverseResult) {
     for i in 1..n {
         let prev = &stns[i - 1];
         let cur = &stns[i];
-        if result.angle_type == AngleType::Deflection {
+        if matches!(result.angle_type, AngleType::Bearing | AngleType::Azimuth) {
+            step6.push(format!("Line {:<10}: Direct Bearing → {}", cur.line_name, cur.bearing_dms));
+        } else if result.angle_type == AngleType::Deflection {
             step6.push(format!(
                 "Line {:<10}: {} + ({}) → {}",
                 cur.line_name, prev.bearing_dms, cur.corr_angle_dms, cur.bearing_dms
@@ -195,12 +265,18 @@ pub fn render_steps_tab(ui: &mut egui::Ui, result: &TraverseResult) {
         format!("Σd (Total Perimeter) = {:.p$} m", result.total_distance),
     ];
 
-    let step11 = vec![format!(
-        "e_L = √((ΣΔE)² + (ΣΔN)²) = √(({})² + ({})²) = {:.6} m",
-        fs(result.sum_delta_e, 6),
-        fs(result.sum_delta_n, 6),
-        result.linear_misclosure
-    )];
+    let step11 = vec![
+        format!(
+            "e_L = √((ΣΔE)² + (ΣΔN)²) = √(({})² + ({})²) = {:.6} {u}",
+            fs(result.sum_delta_e, 6),
+            fs(result.sum_delta_n, 6),
+            result.linear_misclosure
+        ),
+        format!(
+            "Closing Line: Distance = {:.4} {u} | Bearing = {}",
+            result.closing_line_distance, result.closing_line_bearing_dms
+        ),
+    ];
 
     let step12 = vec![if result.is_exact_closure {
         "Relative Precision = Exact Closure (e_L = 0.000000 m)".to_string()
@@ -320,7 +396,11 @@ pub fn render_steps_tab(ui: &mut egui::Ui, result: &TraverseResult) {
     )];
     for i in 0..n {
         let cur = &stns[i];
-        let next_name = &stns[(i + 1) % n].station_name;
+        let next_name = if result.traverse_type == TraverseType::ClosedLoop {
+            stns[(i + 1) % n].station_name.clone()
+        } else {
+            format!("Pt{}", i + 2)
+        };
         step16.push(format!(
             "{} → {:<6}: E = {:.p$} + ({}) = {:.p$} | N = {:.p$} + ({}) = {:.p$}",
             cur.station_name,
@@ -336,23 +416,32 @@ pub fn render_steps_tab(ui: &mut egui::Ui, result: &TraverseResult) {
 
     let step17 = vec![
         format!(
-            "Initial {} : E = {:.p$} m, N = {:.p$} m",
+            "Initial {} : E = {:.p$} {u}, N = {:.p$} {u}",
             stns[0].station_name, stns[0].disp_easting, stns[0].disp_northing
         ),
         format!(
-            "Closing {} : E = {:.p$} m, N = {:.p$} m",
-            stns[0].station_name, result.disp_closing_easting, result.disp_closing_northing
+            "Closing {} : E = {:.p$} {u}, N = {:.p$} {u}",
+            if result.traverse_type == TraverseType::ClosedLoop {
+                stns[0].station_name.as_str()
+            } else {
+                "END"
+            },
+            result.disp_closing_easting,
+            result.disp_closing_northing
         ),
         format!(
-            "Closure Error : ΔE_close = {:.p$} m, ΔN_close = {:.p$} m",
+            "Closure Error : ΔE_close = {:.p$} {u}, ΔN_close = {:.p$} {u}",
             result.coord_closure_err_e, result.coord_closure_err_n
         ),
         format!(
-            "Internal Raw Closure: E = {:.6} m, N = {:.6} m",
+            "Internal Raw Closure: E = {:.6} {u}, N = {:.6} {u}",
             result.closing_easting_raw, result.closing_northing_raw
         ),
     ];
 
+    let au = result.distance_unit.area_unit();
+    let lau = result.distance_unit.large_area_unit();
+    let div = result.distance_unit.large_area_divisor();
     let mut step18: Vec<String> = (0..n)
         .map(|i| {
             let next_name = &stns[(i + 1) % n].station_name;
@@ -370,39 +459,39 @@ pub fn render_steps_tab(ui: &mut egui::Ui, result: &TraverseResult) {
     step18.push(format!("Σ(E_i × N_{{i+1}}) = {:.4}", result.sum_area_en));
     step18.push(format!("Σ(N_i × E_{{i+1}}) = {:.4}", result.sum_area_ne));
     step18.push(format!(
-        "2A_signed = {:.4} - {:.4} = {} m²",
+        "2A_signed = {:.4} - {:.4} = {} {au}",
         result.sum_area_en,
         result.sum_area_ne,
         fs(result.signed_double_area, 4)
     ));
     step18.push(format!(
-        "Area = 1/2 × |{}| = {:.4} m²",
+        "Area = 1/2 × |{}| = {:.4} {au}",
         fs(result.signed_double_area, 4),
         result.area_sq_m
     ));
     step18.push(format!(
-        "Area (Hectares) = {:.4} / 10000 = {:.6} ha",
+        "Area ({lau}) = {:.4} / {div:.0} = {:.6} {lau}",
         result.area_sq_m, result.area_hectares
     ));
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        step_card(ui, 1, "Angular Sum", &step1);
-        step_card(ui, 2, "Angular Misclosure", &step2);
-        step_card(ui, 3, "Angular Correction", &step3);
-        step_card(ui, 4, "Corrected Angles", &step4);
-        step_card(ui, 5, "Initial Bearing", &step5);
-        step_card(ui, 6, "Remaining Bearings & Bearing Closure Check", &step6);
-        step_card(ui, 7, "Latitude (ΔN = d × cos β)", &step7);
-        step_card(ui, 8, "Departure (ΔE = d × sin β)", &step8);
-        step_card(ui, 9, "Total Latitude", &step9);
-        step_card(ui, 10, "Total Departure & Total Distance", &step10);
-        step_card(ui, 11, "Linear Misclosure", &step11);
-        step_card(ui, 12, "Relative Precision", &step12);
-        step_card(ui, 13, "Bowditch / Transit Corrections", &step13);
-        step_card(ui, 14, "Adjusted Latitude & Controlled Rounding Balance", &step14);
-        step_card(ui, 15, "Adjusted Departure & Controlled Rounding Balance", &step15);
-        step_card(ui, 16, "Consecutive Coordinates", &step16);
-        step_card(ui, 17, "Final Closure", &step17);
-        step_card(ui, 18, "Area Calculation (Coordinate Method)", &step18);
+        step_card(ui, 1, "Angular Sum", &step1, dark_mode);
+        step_card(ui, 2, "Angular Misclosure", &step2, dark_mode);
+        step_card(ui, 3, "Angular Correction", &step3, dark_mode);
+        step_card(ui, 4, "Corrected Angles", &step4, dark_mode);
+        step_card(ui, 5, "Initial Bearing", &step5, dark_mode);
+        step_card(ui, 6, "Remaining Bearings & Bearing Closure Check", &step6, dark_mode);
+        step_card(ui, 7, "Latitude (ΔN = d × cos β)", &step7, dark_mode);
+        step_card(ui, 8, "Departure (ΔE = d × sin β)", &step8, dark_mode);
+        step_card(ui, 9, "Total Latitude", &step9, dark_mode);
+        step_card(ui, 10, "Total Departure & Total Distance", &step10, dark_mode);
+        step_card(ui, 11, "Linear Misclosure & Closing Line", &step11, dark_mode);
+        step_card(ui, 12, "Relative Precision", &step12, dark_mode);
+        step_card(ui, 13, "Bowditch / Transit Corrections", &step13, dark_mode);
+        step_card(ui, 14, "Adjusted Latitude & Controlled Rounding Balance", &step14, dark_mode);
+        step_card(ui, 15, "Adjusted Departure & Controlled Rounding Balance", &step15, dark_mode);
+        step_card(ui, 16, "Consecutive Coordinates", &step16, dark_mode);
+        step_card(ui, 17, "Final Closure", &step17, dark_mode);
+        step_card(ui, 18, "Area Calculation (Coordinate Method)", &step18, dark_mode);
     });
 }

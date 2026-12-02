@@ -3,7 +3,7 @@ use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-use crate::models::{TraverseProject, TraverseResult};
+use crate::models::{EditableForm, TraverseProject, TraverseResult};
 
 const COLS: [&str; 13] = [
     "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
@@ -136,26 +136,26 @@ pub fn build_workbook_bytes(
     let mut sheet_rows = String::new();
     sheet_rows.push_str(&format!(
         "<row r=\"1\" ht=\"18\" customHeight=\"1\">{}{}</row>\n",
-        str_cell("L1", "For Academic Purpose Only", 1),
+        str_cell("L1", "Survey Computation Record", 1),
         empty_cell("M1", 1)
     ));
     sheet_rows.push_str("<row r=\"2\" ht=\"10\" customHeight=\"1\"/>\n");
     sheet_rows.push_str(&format!(
         "<row r=\"3\" ht=\"22\" customHeight=\"1\">{}</row>\n",
-        str_cell("A3", "Council for Technical Education and Vocational Training (CTEVT)", 2)
+        str_cell("A3", "Traverse Computation Form", 2)
     ));
     sheet_rows.push_str(&format!(
         "<row r=\"4\" ht=\"18\" customHeight=\"1\">{}</row>\n",
-        str_cell("A4", "NARAYANI POLYTECHNIC INSTITUTE", 3)
+        str_cell("A4", &project.project_name, 3)
     ));
     sheet_rows.push_str("<row r=\"5\" ht=\"14\" customHeight=\"1\"/>\n");
     sheet_rows.push_str(&format!(
         "<row r=\"6\" ht=\"19\" customHeight=\"1\">{}</row>\n",
-        str_cell("A6", "Bharatpur-10,Chitwan", 4)
+        str_cell("A6", &project.location, 4)
     ));
     sheet_rows.push_str(&format!(
         "<row r=\"7\" ht=\"21\" customHeight=\"1\">{}</row>\n",
-        str_cell("A7", " Traverse Computation Form", 5)
+        str_cell("A7", "Form", 5)
     ));
     sheet_rows.push_str(&format!(
         "<row r=\"8\" ht=\"20\" customHeight=\"1\">{}{}</row>\n",
@@ -532,6 +532,212 @@ pub fn build_workbook_bytes(
     Ok(buf.into_inner())
 }
 
+pub fn build_form_workbook_bytes(
+    form: &EditableForm,
+    result: Option<&TraverseResult>,
+) -> Result<Vec<u8>, String> {
+    let mut sheet_rows = String::new();
+    sheet_rows.push_str(&format!(
+        "<row r=\"1\" ht=\"22\" customHeight=\"1\">{}</row>\n",
+        str_cell("A1", &form.form_title, 2)
+    ));
+    sheet_rows.push_str(&format!(
+        "<row r=\"2\" ht=\"18\" customHeight=\"1\">{}</row>\n",
+        str_cell("A2", &form.subtitle, 3)
+    ));
+    sheet_rows.push_str(&format!(
+        "<row r=\"3\" ht=\"18\" customHeight=\"1\">{}{}{}{}</row>\n",
+        str_cell("A3", &format!("Project: {}", form.project_name), 4),
+        str_cell("F3", &format!("Location: {}", form.location), 4),
+        str_cell("K3", &format!("Instrument: {}", form.instrument), 4),
+        str_cell("O3", &format!("Date: {}", form.date), 4)
+    ));
+    sheet_rows.push_str(&format!(
+        "<row r=\"4\" ht=\"18\" customHeight=\"1\">{}{}</row>\n",
+        str_cell("A4", &format!("Surveyor: {}", form.surveyor), 4),
+        str_cell("K4", &format!("Checked By: {}", form.checked_by), 4)
+    ));
+
+    let headers = [
+        "S.N", "Station", "Observed Angle", "Correction", "Adjusted Angle", "Line", "Bearing",
+        "Distance", "Latitude (ΔN)", "Departure (ΔE)", "Corr Lat", "Corr Dep", "Adj Lat",
+        "Adj Dep", "Easting", "Northing", "Elevation", "Remarks",
+    ];
+    let col_letters = [
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R",
+    ];
+
+    let mut hdr_xml = String::from("<row r=\"6\" ht=\"24\" customHeight=\"1\">");
+    for (ci, h) in headers.iter().enumerate() {
+        hdr_xml.push_str(&str_cell(&format!("{}6", col_letters[ci]), h, 5));
+    }
+    hdr_xml.push_str("</row>\n");
+    sheet_rows.push_str(&hdr_xml);
+
+    for (ri, r) in form.rows.iter().enumerate() {
+        let row_num = 7 + ri;
+        let vals = [
+            &r.sn, &r.station, &r.observed_angle, &r.correction, &r.adjusted_angle, &r.line,
+            &r.bearing, &r.distance, &r.lat, &r.dep, &r.corr_lat, &r.corr_dep, &r.adj_lat,
+            &r.adj_dep, &r.easting, &r.northing, &r.elevation, &r.remarks,
+        ];
+        let mut rxml = format!("<row r=\"{row_num}\" ht=\"19\" customHeight=\"1\">");
+        for (ci, v) in vals.iter().enumerate() {
+            rxml.push_str(&str_cell(&format!("{}{}", col_letters[ci], row_num), v, 6));
+        }
+        rxml.push_str("</row>\n");
+        sheet_rows.push_str(&rxml);
+    }
+
+    let foot_row = 8 + form.rows.len();
+    sheet_rows.push_str(&format!(
+        "<row r=\"{foot_row}\" ht=\"20\" customHeight=\"1\">{}{}</row>\n",
+        str_cell(&format!("A{foot_row}"), &form.footer_left, 4),
+        str_cell(&format!("N{foot_row}"), &form.footer_right, 4)
+    ));
+
+    let sheet1_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+{sheet_rows}
+  </sheetData>
+  <mergeCells count="2">
+    <mergeCell ref="A1:R1"/>
+    <mergeCell ref="A2:R2"/>
+  </mergeCells>
+  <pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>
+</worksheet>"#
+    );
+
+    let mut summary_rows = String::from(
+        "<row r=\"1\"><c r=\"A1\" s=\"2\" t=\"inlineStr\"><is><t>Computation Summary &amp; Self-Checks</t></is></c></row>\n",
+    );
+    if let Some(res) = result {
+        let u = res.distance_unit.abbr();
+        let metrics = [
+            ("Observed Angle Sum", res.sum_obs_dms.clone()),
+            ("Theoretical Sum", res.theoretical_sum_dms.clone()),
+            ("Misclosure (Theory - Obs)", format!("{} ({:+.2}\")", res.misclosure_dms, res.theoretical_minus_observed_sec)),
+            ("Exact Equal Correction", format!("{:+.3}\" per angle", res.exact_corr_per_angle_sec)),
+            ("Total Distance", format!("{:.4} {u}", res.total_distance)),
+            ("Linear Misclosure", format!("{:.4} {u}", res.linear_misclosure)),
+            ("Precision Ratio", if res.is_exact_closure { "Exact".into() } else if res.relative_precision_denom > 0.0 { format!("1:{:.0}", res.relative_precision_denom) } else { "N/A".into() }),
+            ("Area", format!("{:.4} {} ({:.6} {})", res.area_sq_m, res.distance_unit.area_unit(), res.area_hectares, res.distance_unit.large_area_unit())),
+        ];
+        for (idx, (k, v)) in metrics.iter().enumerate() {
+            let rn = idx + 3;
+            summary_rows.push_str(&format!(
+                "<row r=\"{rn}\">{}{}</row>\n",
+                str_cell(&format!("A{rn}"), k, 5),
+                str_cell(&format!("B{rn}"), v, 6)
+            ));
+        }
+        let check_start = 13;
+        for (idx, chk) in res.self_checks.iter().enumerate() {
+            let rn = check_start + idx;
+            let st_txt = match chk.status {
+                crate::models::SelfCheckStatus::Pass => "PASS",
+                crate::models::SelfCheckStatus::Warn => "WARN",
+                crate::models::SelfCheckStatus::Fail => "FAIL",
+            };
+            summary_rows.push_str(&format!(
+                "<row r=\"{rn}\">{}{}{}</row>\n",
+                str_cell(&format!("A{rn}"), &chk.label, 6),
+                str_cell(&format!("B{rn}"), st_txt, 5),
+                str_cell(&format!("C{rn}"), &chk.detail, 6)
+            ));
+        }
+    }
+    let sheet2_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>{summary_rows}</sheetData>
+</worksheet>"#
+    );
+
+    const STYLES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="4">
+    <font><sz val="10"/><name val="Arial"/></font>
+    <font><b/><sz val="14"/><name val="Arial"/></font>
+    <font><i/><sz val="10"/><name val="Arial"/></font>
+    <font><b/><sz val="10"/><name val="Arial"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE8EEF5"/><bgColor indexed="64"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color auto="1"/></left><right style="thin"><color auto="1"/></right>
+      <top style="thin"><color auto="1"/></top><bottom style="thin"><color auto="1"/></bottom>
+      <diagonal/>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="7">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+  </cellXfs>
+</styleSheet>"#;
+
+    const WORKBOOK_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Form" sheetId="1" r:id="rId1"/>
+    <sheet name="Summary" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>"#;
+    const WORKBOOK_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+    const ROOT_RELS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#;
+    const CONTENT_TYPES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>"#;
+
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (path, content) in [
+            ("[Content_Types].xml", CONTENT_TYPES_XML),
+            ("_rels/.rels", ROOT_RELS_XML),
+            ("xl/workbook.xml", WORKBOOK_XML),
+            ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS_XML),
+            ("xl/styles.xml", STYLES_XML),
+            ("xl/worksheets/sheet1.xml", sheet1_xml.as_str()),
+            ("xl/worksheets/sheet2.xml", sheet2_xml.as_str()),
+        ] {
+            zip.start_file(path, opts).map_err(|e| e.to_string())?;
+            zip.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        zip.finish().map_err(|e| e.to_string())?;
+    }
+    Ok(buf.into_inner())
+}
+
 fn csv_esc(v: &str) -> String {
     if v.contains(',') || v.contains('"') || v.contains('\n') {
         format!("\"{}\"", v.replace('"', "\"\""))
@@ -542,16 +748,19 @@ fn csv_esc(v: &str) -> String {
 
 pub fn build_csv_bytes(result: &TraverseResult) -> Vec<u8> {
     let p = result.decimal_places;
-    let mut sb = String::from(
-        "S.N,STATION,CORRECTED ANGLES (DMS),LINE,BEARING (DMS),DISTANCE (m),\
-        Delta E (m),Corrected Delta E (m),Delta N (m),Corrected Delta N (m),\
-        Easting (m),Northing (m),Elevation (z)\n",
+    let u = result.distance_unit.abbr();
+    let mut sb = format!(
+        "S.N,STATION,OBSERVED ANGLE,CORRECTION,CORRECTED ANGLES (DMS),LINE,BEARING (DMS),DISTANCE ({u}),\
+        Delta E ({u}),Corrected Delta E ({u}),Delta N ({u}),Corrected Delta N ({u}),\
+        Easting ({u}),Northing ({u}),Elevation (z),Remarks\n",
     );
 
     for (i, st) in result.stations.iter().enumerate() {
         let row = [
             (i + 1).to_string(),
             st.station_name.clone(),
+            st.obs_angle_dms.clone(),
+            format!("{:+.2}\"", st.exact_angle_corr_sec),
             st.corr_angle_dms.clone(),
             st.line_name.clone(),
             st.bearing_dms.clone(),
@@ -563,6 +772,7 @@ pub fn build_csv_bytes(result: &TraverseResult) -> Vec<u8> {
             format!("{:.p$}", st.disp_easting),
             format!("{:.p$}", st.disp_northing),
             st.elevation.map(|z| format!("{z:.p$}")).unwrap_or_default(),
+            st.remarks.clone(),
         ];
         sb.push_str(&row.iter().map(|s| csv_esc(s)).collect::<Vec<_>>().join(","));
         sb.push('\n');
@@ -580,9 +790,12 @@ pub fn build_csv_bytes(result: &TraverseResult) -> Vec<u8> {
         String::new(),
         String::new(),
         String::new(),
+        String::new(),
+        String::new(),
         format!("{:.p$}", result.disp_closing_easting),
         format!("{:.p$}", result.disp_closing_northing),
         first.elevation.map(|z| format!("{z:.p$}")).unwrap_or_default(),
+        String::new(),
     ];
     sb.push_str(&close_row.iter().map(|s| csv_esc(s)).collect::<Vec<_>>().join(","));
     sb.push('\n');
@@ -603,6 +816,9 @@ mod tests {
         let res = compute_traverse(&proj).unwrap();
         let xlsx = build_workbook_bytes(&proj, &res).unwrap();
         assert!(xlsx.starts_with(b"PK"));
+        let form = EditableForm::from_calculation(&proj, &res);
+        let form_xlsx = build_form_workbook_bytes(&form, Some(&res)).unwrap();
+        assert!(form_xlsx.starts_with(b"PK"));
         let csv = build_csv_bytes(&res);
         assert!(csv.starts_with(&[0xEF, 0xBB, 0xBF]));
     }
