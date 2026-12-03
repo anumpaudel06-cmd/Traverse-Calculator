@@ -21,7 +21,7 @@ jobs:
       - name: Install Linux dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 desktop-file-utils file xvfb
+          sudo apt-get install -y ninja-build cmake libgl1-mesa-dev libcups2-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 desktop-file-utils file xvfb
 
       - name: Install Qt ${{ env.QT_VERSION }} (Linux)
         uses: jurplel/install-qt-action@v4
@@ -96,7 +96,15 @@ jobs:
           Copy-Item build-win/traverse_calculator.exe dist_win/traverse_calculator.exe
           windeployqt --release --no-translations dist_win/traverse_calculator.exe
           Compress-Archive -Path "dist_win/*" -DestinationPath "TraverseCalculator-v3-Windows-x64-Portable.zip" -Force
-          makensis packaging/windows/installer.nsi
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (!(Test-Path $makensis)) {
+            choco install nsis -y
+          }
+          if (Test-Path $makensis) {
+            & $makensis packaging/windows/installer.nsi
+          } else {
+            makensis packaging/windows/installer.nsi
+          }
           Get-ChildItem TraverseCalculator-v3-Windows*
 
       - uses: actions/upload-artifact@v4
@@ -116,13 +124,15 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android NDK 26 & Platform 34
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
 
       - name: Install Qt ${{ env.QT_VERSION }} (Host Linux)
         id: qt-host
