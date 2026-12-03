@@ -126,6 +126,7 @@ jobs:
 
       - name: Install Android NDK 26 & Platform 34
         run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build cmake
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
@@ -135,7 +136,6 @@ jobs:
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
 
       - name: Install Qt ${{ env.QT_VERSION }} (Host Linux)
-        id: qt-host
         uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
@@ -144,7 +144,6 @@ jobs:
           arch: linux_gcc_64
 
       - name: Install Qt ${{ env.QT_VERSION }} (Android arm64_v8a)
-        id: qt-android
         uses: jurplel/install-qt-action@v4
         with:
           version: ${{ env.QT_VERSION }}
@@ -156,12 +155,13 @@ jobs:
         env:
           ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
         run: |
-          ${{ steps.qt-android.outputs.qt_install_dir }}/bin/qt-cmake \
+          echo "QT_ROOT_DIR=$QT_ROOT_DIR QT_HOST_PATH=$QT_HOST_PATH"
+          "$QT_ROOT_DIR/bin/qt-cmake" \
             -S . -B build-android -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DQT_HOST_PATH=${{ steps.qt-host.outputs.qt_install_dir }} \
-            -DANDROID_SDK_ROOT=${{ env.ANDROID_HOME }} \
-            -DANDROID_NDK_ROOT=${{ env.ANDROID_NDK_ROOT }} \
+            -DQT_HOST_PATH="$QT_HOST_PATH" \
+            -DANDROID_SDK_ROOT="${ANDROID_HOME}" \
+            -DANDROID_NDK_ROOT="${ANDROID_NDK_ROOT}" \
             -DANDROID_ABI=arm64-v8a \
             -DBUILD_TESTS=OFF
           cmake --build build-android --parallel
