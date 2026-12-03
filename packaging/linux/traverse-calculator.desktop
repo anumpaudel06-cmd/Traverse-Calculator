@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Traverse Calculator
+Comment=Cross-Platform Surveying Traverse Calculation Application
+Exec=traverse_calculator
+Icon=traverse-calculator
+Categories=Science;Education;Engineering;
+Terminal=false

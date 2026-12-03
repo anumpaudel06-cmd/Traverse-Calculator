@@ -1,0 +1,323 @@
+#include "LegacyAdapter.h"
+#include "AngleUtils.h"
+#include "UnitConverter.h"
+#include "../../native/traverse_core.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <iomanip>
+#include <sstream>
+
+namespace traverse {
+
+namespace {
+std::string fmtNum(double v, int dec) {
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(dec) << v;
+    return oss.str();
+}
+std::string fmtSigned(double v, int dec) {
+    std::ostringstream oss;
+    if (v >= 0.0) oss << "+";
+    oss << std::fixed << std::setprecision(dec) << v;
+    return oss.str();
+}
+void copyCStr(char* dst, size_t cap, const std::string& src) {
+    if (!dst || cap == 0) return;
+    std::strncpy(dst, src.c_str(), cap - 1);
+    dst[cap - 1] = '\0';
+}
+} // namespace
+
+TraverseResult LegacyAdapter::compute(
+    const TraverseProjectConfig& config,
+    const std::vector<StationInput>& stations
+) {
+    TraverseResult out;
+    out.hasComputation = true;
+    out.engineVersion = EngineVersion::Legacy;
+    out.traverseType = TraverseType::ClosedLoop;
+    out.angleType = config.angleType;
+    out.angularPrecisionMode = AngularPrecisionMode::DecimalSeconds;
+    out.obsDirection = config.obsDirection;
+    out.traverseDirection = config.traverseDirection;
+    out.adjustmentMethod = config.adjustmentMethod;
+    out.distanceUnit = DistanceUnit::Meters;
+    out.decimalPlaces = std::clamp(config.decimalPlaces, 3, 6);
+
+    if (config.traverseType != TraverseType::ClosedLoop) {
+        out.isValid = false;
+        out.errorCode = ERR_INVALID_ANGLE_CONVENTION;
+        out.errorMessage = "Legacy / Classic mode supports Closed-Loop traverses only. Switch to New / Advanced Version for Link or Open traverses.";
+        out.selfChecks.push_back({"legacy_type", "Traverse Type (Legacy Mode)", CheckStatus::Fail,
+                                  config.traverseType == TraverseType::Link ? "Link" : "Open",
+                                  "Closed-Loop", out.errorMessage,
+                                  "Switch to New / Advanced Version in the top bar or select Closed-Loop."});
+        return out;
+    }
+
+    if (config.angleType != AngleType::Interior &&
+        config.angleType != AngleType::Exterior &&
+        config.angleType != AngleType::Deflection) {
+        out.isValid = false;
+        out.errorCode = ERR_INVALID_ANGLE_CONVENTION;
+        out.errorMessage = "Legacy / Classic mode supports Interior, Exterior, and Deflection angles only. Switch to Advanced Version for direct Bearings or Azimuths.";
+        out.selfChecks.push_back({"legacy_angle_type", "Angle Type (Legacy Mode)", CheckStatus::Fail,
+                                  "Bearing/Azimuth", "Interior/Exterior/Deflection", out.errorMessage,
+                                  "Switch to New / Advanced Version or change Angle Type."});
+        return out;
+    }
+
+    const int n = static_cast<int>(stations.size());
+    if (n < 3) {
+        out.isValid = false;
+        out.errorCode = ERR_INSUFFICIENT_STATIONS;
+        out.errorMessage = "A closed traverse requires at least 3 stations.";
+        out.selfChecks.push_back({"input_check", "Input Validation", CheckStatus::Fail,
+                                  std::to_string(n) + " stations", ">= 3 stations",
+                                  out.errorMessage, "Add at least 3 stations."});
+        return out;
+    }
+
+    TraverseConfig nativeCfg{};
+    std::memset(&nativeCfg, 0, sizeof(nativeCfg));
+
+    if (config.angleInputMode == AngleInputMode::DecimalDegrees) {
+        int sign = 1, d = 0, m = 0;
+        double s = 0.0;
+        decomposeDms(config.initBearingDecimalDeg, true, false, sign, d, m, s);
+        nativeCfg.init_bearing_deg = d;
+        nativeCfg.init_bearing_min = m;
+        nativeCfg.init_bearing_sec = s;
+    } else {
+        nativeCfg.init_bearing_deg = config.initBearingDeg;
+        nativeCfg.init_bearing_min = config.initBearingMin;
+        nativeCfg.init_bearing_sec = config.initBearingSec;
+    }
+
+    nativeCfg.has_init_bearing = config.hasInitBearing ? 1 : 0;
+    nativeCfg.has_init_easting = 1;
+    nativeCfg.init_easting = config.initEasting;
+    nativeCfg.has_init_northing = 1;
+    nativeCfg.init_northing = config.initNorthing;
+    nativeCfg.has_init_elevation = config.hasInitElevation ? 1 : 0;
+    nativeCfg.init_elevation = config.initElevation;
+    nativeCfg.max_angular_misclosure_sec = config.maxAngularMisclosureSec > 0.0 ? config.maxAngularMisclosureSec : 300.0;
+    nativeCfg.min_relative_precision = config.minRelativePrecision;
+    nativeCfg.angle_type = static_cast<int32_t>(config.angleType);
+    nativeCfg.obs_direction = (config.obsDirection == ObsDirection::Clockwise) ? DIR_CLOCKWISE : DIR_ANTICLOCKWISE;
+    nativeCfg.traverse_direction = (config.traverseDirection == TraverseDirection::Clockwise) ? DIR_CLOCKWISE : DIR_ANTICLOCKWISE;
+    nativeCfg.adjustment_method = (config.adjustmentMethod == AdjustmentMethod::Bowditch) ? METHOD_BOWDITCH : METHOD_TRANSIT;
+    nativeCfg.decimal_places = out.decimalPlaces;
+    nativeCfg.station_count = n;
+
+    std::vector<TraverseStationInput> nativeIn(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        std::memset(&nativeIn[i], 0, sizeof(TraverseStationInput));
+        const auto& st = stations[i];
+        copyCStr(nativeIn[i].station_name, sizeof(nativeIn[i].station_name), st.stationName);
+        copyCStr(nativeIn[i].remarks, sizeof(nativeIn[i].remarks), st.remarks);
+
+        if (config.angleInputMode == AngleInputMode::DecimalDegrees) {
+            int sign = 1, d = 0, m = 0;
+            double s = 0.0;
+            decomposeDms(st.angleDecimalDeg, false, false, sign, d, m, s);
+            nativeIn[i].angle_deg = d;
+            nativeIn[i].angle_min = m;
+            nativeIn[i].angle_sec = s;
+            nativeIn[i].deflection_dir = (st.angleDecimalDeg < 0.0) ? -1 : 1;
+        } else {
+            nativeIn[i].angle_deg = st.angleDeg;
+            nativeIn[i].angle_min = st.angleMin;
+            nativeIn[i].angle_sec = st.angleSec;
+            nativeIn[i].deflection_dir = (st.deflectionDir >= 0) ? 1 : -1;
+        }
+        nativeIn[i].has_angle = st.hasAngle ? 1 : 0;
+        nativeIn[i].has_distance = st.hasDistance ? 1 : 0;
+        nativeIn[i].distance = st.distance;
+        nativeIn[i].has_elevation = st.hasElevation ? 1 : 0;
+        nativeIn[i].elevation = st.elevation;
+    }
+
+    std::vector<TraverseStationOutput> nativeOut(static_cast<size_t>(n));
+    TraverseSummaryOutput nativeSum{};
+    int32_t rc = compute_traverse(&nativeCfg, nativeIn.data(), nativeOut.data(), &nativeSum);
+
+    out.errorCode = nativeSum.error_code;
+    out.errorMessage = nativeSum.error_message;
+    out.warningMessage = nativeSum.warning_message;
+    out.isValid = (rc == ERR_NONE && nativeSum.is_valid == 1);
+
+    if (!out.isValid) {
+        out.selfChecks.push_back({
+            "legacy_validation", "Legacy Engine Validation", CheckStatus::Fail,
+            "Error " + std::to_string(out.errorCode), "Valid closed traverse",
+            out.errorMessage,
+            "Review the error message and input values, or switch to Advanced Version for full diagnostics."
+        });
+        return out;
+    }
+
+    const bool isDefl = (config.angleType == AngleType::Deflection);
+    out.sumObsAnglesDeg = nativeSum.sum_obs_angles_deg;
+    out.sumObsAnglesDms = formatDms(nativeSum.sum_obs_angles_deg, false, isDefl, false);
+    out.theoreticalAngleSumDeg = nativeSum.theoretical_angle_sum_deg;
+    out.theoreticalAngleSumDms = formatDms(nativeSum.theoretical_angle_sum_deg, false, isDefl, false);
+    out.angularMisclosureDeg = nativeSum.angular_misclosure_deg;
+    out.angularMisclosureSec = nativeSum.angular_misclosure_sec;
+    out.totalAngleCorrectionSec = -nativeSum.angular_misclosure_sec;
+    out.angularToleranceSec = nativeCfg.max_angular_misclosure_sec;
+    out.angleCorrectionPerStnDeg = nativeSum.angle_correction_per_stn_deg;
+    out.sumCorrAnglesDeg = nativeSum.sum_corr_angles_deg;
+    out.sumCorrAnglesDms = formatDms(nativeSum.sum_corr_angles_deg, false, isDefl, false);
+
+    out.initBearingDeg = nativeSum.init_bearing_deg;
+    out.initBearingDms = nativeSum.init_bearing_dms;
+    out.closingBearingCheckDeg = nativeSum.closing_bearing_check_deg;
+    out.closingBearingDms = nativeSum.closing_bearing_dms;
+    out.bearingClosureErrDeg = nativeSum.bearing_closure_err_deg;
+
+    out.totalDistance = nativeSum.total_distance;
+    out.sumDeltaE = nativeSum.sum_delta_e;
+    out.sumDeltaN = nativeSum.sum_delta_n;
+    out.sumAbsDeltaE = nativeSum.sum_abs_delta_e;
+    out.sumAbsDeltaN = nativeSum.sum_abs_delta_n;
+    out.sumCorrERaw = nativeSum.sum_corr_e_raw;
+    out.sumCorrNRaw = nativeSum.sum_corr_n_raw;
+    out.sumAdjDeltaERaw = nativeSum.sum_adj_delta_e_raw;
+    out.sumAdjDeltaNRaw = nativeSum.sum_adj_delta_n_raw;
+    out.sumDispAdjDeltaE = nativeSum.sum_disp_adj_delta_e;
+    out.sumDispAdjDeltaN = nativeSum.sum_disp_adj_delta_n;
+    out.totalRoundingAdjE = nativeSum.total_rounding_adj_e;
+    out.totalRoundingAdjN = nativeSum.total_rounding_adj_n;
+
+    out.linearMisclosure = nativeSum.linear_misclosure;
+    out.isExactClosure = (nativeSum.is_exact_closure == 1);
+    out.relativePrecisionDenom = nativeSum.relative_precision_denom;
+    out.closingLineDistance = nativeSum.linear_misclosure;
+    out.closingLineBearingDeg = out.isExactClosure ? 0.0 : normalizeBearing(radToDeg(std::atan2(-nativeSum.sum_delta_e, -nativeSum.sum_delta_n)));
+    out.closingLineBearingDms = out.isExactClosure ? "Exact (0.000)" : formatDms(out.closingLineBearingDeg, true, false, false);
+
+    out.closingEastingRaw = nativeSum.closing_easting_raw;
+    out.closingNorthingRaw = nativeSum.closing_northing_raw;
+    out.dispClosingEasting = nativeSum.disp_closing_easting;
+    out.dispClosingNorthing = nativeSum.disp_closing_northing;
+    out.targetClosingEasting = config.initEasting;
+    out.targetClosingNorthing = config.initNorthing;
+    out.coordClosureErrE = nativeSum.coord_closure_err_e;
+    out.coordClosureErrN = nativeSum.coord_closure_err_n;
+
+    out.sumAreaEN = nativeSum.sum_area_en;
+    out.sumAreaNE = nativeSum.sum_area_ne;
+    out.signedDoubleArea = nativeSum.signed_double_area;
+    out.areaSqM = nativeSum.area_sq_m;
+    out.areaSqUnits = nativeSum.area_sq_m;
+    out.areaHectares = nativeSum.area_hectares;
+    out.detectedClockwise = (nativeSum.detected_clockwise == 1);
+
+    out.stations.resize(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const auto& ns = nativeOut[i];
+        auto& sr = out.stations[i];
+        sr.index = i;
+        sr.pointId = stations[i].pointId;
+        sr.stationName = ns.station_name;
+        sr.lineName = ns.line_name;
+        sr.obsAngleDeg = ns.obs_angle_deg;
+        sr.obsAngleDms = formatDms(ns.obs_angle_deg, false, isDefl, false);
+        sr.angleCorrectionDeg = ns.angle_correction_deg;
+        sr.angleCorrectionSec = ns.angle_correction_deg * 3600.0;
+        sr.angleCorrectionText = fmtSigned(sr.angleCorrectionSec, 3) + "\"";
+        sr.corrAngleDeg = ns.corr_angle_deg;
+        sr.corrAngleDms = ns.corr_angle_dms;
+        sr.bearingDeg = ns.bearing_deg;
+        sr.bearingDms = ns.bearing_dms;
+        sr.quadrantBearing = formatQuadrantBearing(ns.bearing_deg, false);
+        sr.distance = ns.distance;
+        sr.deltaERaw = ns.delta_e_raw;
+        sr.deltaNRaw = ns.delta_n_raw;
+        sr.corrERaw = ns.corr_e_raw;
+        sr.corrNRaw = ns.corr_n_raw;
+        sr.adjDeltaERaw = ns.adj_delta_e_raw;
+        sr.adjDeltaNRaw = ns.adj_delta_n_raw;
+        sr.roundingAdjE = ns.rounding_adj_e;
+        sr.roundingAdjN = ns.rounding_adj_n;
+        sr.dispAdjDeltaE = ns.disp_adj_delta_e;
+        sr.dispAdjDeltaN = ns.disp_adj_delta_n;
+        sr.eastingRaw = ns.easting_raw;
+        sr.northingRaw = ns.northing_raw;
+        sr.dispEasting = ns.disp_easting;
+        sr.dispNorthing = ns.disp_northing;
+        sr.nextEastingRaw = ns.next_easting_raw;
+        sr.nextNorthingRaw = ns.next_northing_raw;
+        sr.dispNextEasting = ns.disp_next_easting;
+        sr.dispNextNorthing = ns.disp_next_northing;
+        sr.hasElevation = (ns.has_elevation == 1);
+        sr.elevation = ns.elevation;
+        sr.areaTermEN = ns.area_term_en;
+        sr.areaTermNE = ns.area_term_ne;
+        sr.remarks = ns.remarks;
+    }
+
+    // Build self-check diagnostics for Legacy run
+    out.selfChecks.push_back({
+        "ang_tol", "Angular Misclosure vs Tolerance", CheckStatus::Pass,
+        fmtSigned(out.angularMisclosureSec, 2) + "\"",
+        "<= " + fmtNum(out.angularToleranceSec, 1) + "\"",
+        "Observed sum is within Legacy tolerance.", ""
+    });
+    out.selfChecks.push_back({
+        "ang_sum", "Adjusted Angular Sum",
+        std::abs(out.sumCorrAnglesDeg - out.theoreticalAngleSumDeg) < 1e-8 ? CheckStatus::Pass : CheckStatus::Fail,
+        out.sumCorrAnglesDms, out.theoreticalAngleSumDms,
+        "Sum of corrected angles equals theoretical sum.", ""
+    });
+    bool precOk = out.isExactClosure || (config.minRelativePrecision <= 0.0) || (out.relativePrecisionDenom >= config.minRelativePrecision);
+    bool tertiaryWarn = !out.isExactClosure && out.relativePrecisionDenom < 2000.0;
+    out.selfChecks.push_back({
+        "lin_prec", "Linear Misclosure & Precision Ratio",
+        !precOk ? CheckStatus::Fail : (tertiaryWarn ? CheckStatus::Warning : CheckStatus::Pass),
+        out.isExactClosure ? "Exact (0 m)" : ("1 : " + fmtNum(out.relativePrecisionDenom, 0) + " (" + fmtNum(out.linearMisclosure, 4) + " m)"),
+        config.minRelativePrecision > 0 ? ("1 : " + fmtNum(config.minRelativePrecision, 0)) : "1 : 2000 advisory",
+        tertiaryWarn ? "Relative precision is below 1:2000 tertiary traverse standard." : "Linear precision satisfies threshold.",
+        tertiaryWarn ? "Verify tape/EDM distances and station centering." : ""
+    });
+    out.selfChecks.push_back({
+        "sum_dn", "Sum of Adjusted Latitudes",
+        std::abs(out.sumDispAdjDeltaN) < 1e-9 ? CheckStatus::Pass : CheckStatus::Fail,
+        fmtNum(out.sumDispAdjDeltaN, out.decimalPlaces) + " m", "0.000",
+        "Controlled rounding balanced displayed latitudes to exact zero sum.", ""
+    });
+    out.selfChecks.push_back({
+        "sum_de", "Sum of Adjusted Departures",
+        std::abs(out.sumDispAdjDeltaE) < 1e-9 ? CheckStatus::Pass : CheckStatus::Fail,
+        fmtNum(out.sumDispAdjDeltaE, out.decimalPlaces) + " m", "0.000",
+        "Controlled rounding balanced displayed departures to exact zero sum.", ""
+    });
+    out.selfChecks.push_back({
+        "coord_close", "Coordinate Closure",
+        (std::abs(out.coordClosureErrE) < 1e-9 && std::abs(out.coordClosureErrN) < 1e-9) ? CheckStatus::Pass : CheckStatus::Fail,
+        "dE=" + fmtNum(out.coordClosureErrE, out.decimalPlaces) + ", dN=" + fmtNum(out.coordClosureErrN, out.decimalPlaces),
+        "0, 0", "Closing coordinates match starting station coordinates.", ""
+    });
+    out.selfChecks.push_back({
+        "area_calc", "Area Calculation (Shoelace)", CheckStatus::Pass,
+        fmtNum(out.areaSqM, 3) + " m\xC2\xB2 (" + fmtNum(out.areaHectares, 5) + " ha)",
+        "> 0 m\xC2\xB2", "Coordinate shoelace area computed cleanly.", ""
+    });
+    out.selfChecks.push_back({
+        "input_valid", "Invalid Input Detection", CheckStatus::Pass,
+        "No invalid inputs", "Valid DMS, distances > 0, unique names",
+        "All station observations passed Legacy validation.", ""
+    });
+    out.selfChecks.push_back({
+        "round_cons", "Rounding Consistency", CheckStatus::Pass,
+        "dE bal=" + fmtSigned(out.totalRoundingAdjE, out.decimalPlaces) + ", dN bal=" + fmtSigned(out.totalRoundingAdjN, out.decimalPlaces),
+        "Exact displayed closure", "Controlled balance rounding applied.", ""
+    });
+
+    return out;
+}
+
+} // namespace traverse

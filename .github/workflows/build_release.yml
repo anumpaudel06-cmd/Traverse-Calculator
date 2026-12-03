@@ -1,79 +1,113 @@
-﻿name: Build & Publish Windows EXE + Android APK
+﻿name: Build & Publish Traverse Calculator v3 (APK, EXE, AppImage)
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v3*' ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  QT_VERSION: '6.7.3'
+
 jobs:
-  build-windows:
+  build-linux-appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build cmake libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 desktop-file-utils file xvfb
+
+      - name: Install Qt ${{ env.QT_VERSION }} (Linux)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+
+      - name: Configure, Build & Run Automated Tests
+        run: |
+          cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-linux -j$(nproc)
+          xvfb-run -a ctest --test-dir build-linux --output-on-failure
+
+      - name: Package AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          export QMAKE=$(which qmake6 || which qmake)
+          echo "Using QMAKE=$QMAKE"
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps
+          cp build-linux/traverse_calculator AppDir/usr/bin/traverse_calculator
+          cp packaging/linux/traverse-calculator.desktop AppDir/usr/share/applications/
+          cp packaging/linux/traverse-calculator.svg AppDir/usr/share/icons/hicolor/scalable/apps/
+
+          curl -sL https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage -o linuxdeploy-x86_64.AppImage
+          curl -sL https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage -o linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
+
+          ./linuxdeploy-x86_64.AppImage \
+            --appdir AppDir \
+            -d packaging/linux/traverse-calculator.desktop \
+            -i packaging/linux/traverse-calculator.svg \
+            --plugin qt \
+            --output appimage
+
+          FOUND_AI=$(ls -1 *.AppImage | grep -v linuxdeploy | head -n 1)
+          mv "$FOUND_AI" TraverseCalculator-v3-x86_64.AppImage
+          ls -lh TraverseCalculator-v3-x86_64.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage
+          path: TraverseCalculator-v3-x86_64.AppImage
+
+  build-windows-exe:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: subosito/flutter-action@v2
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Qt ${{ env.QT_VERSION }} (Windows)
+        uses: jurplel/install-qt-action@v4
         with:
-          channel: 'stable'
+          version: ${{ env.QT_VERSION }}
+          host: windows
+          target: desktop
+          arch: win64_msvc2019_64
 
-      - name: Generate Windows scaffold & link native C++17 DLL
+      - name: Configure, Build & Run Automated Tests
+        run: |
+          cmake -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win --parallel
+          ctest --test-dir build-win --output-on-failure
+
+      - name: Deploy Qt Runtime & Package Windows EXE
         shell: pwsh
         run: |
-          if (!(Test-Path "windows")) { flutter create --platforms=windows . }
-
-          $rootCmakePath = "windows/CMakeLists.txt"
-          $rootCmake = Get-Content $rootCmakePath -Raw
-
-          $nativeLine = 'add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../native" "${CMAKE_CURRENT_BINARY_DIR}/native")'
-
-          if ($rootCmake -notmatch 'add_subdirectory.*native') {
-            $rootCmake = $rootCmake.Replace(
-              'add_subdirectory("runner")',
-              $nativeLine + "`r`nadd_subdirectory(`"runner`")"
-            )
-            Set-Content -Path $rootCmakePath -Value $rootCmake -Encoding UTF8
-          }
-
-          if ($rootCmake -notmatch 'add_dependencies\(\$\{BINARY_NAME\} traverse_core\)') {
-            Add-Content -Path $rootCmakePath -Value 'add_dependencies(${BINARY_NAME} traverse_core)'
-          }
-
-          $runnerCmakePath = "windows/runner/CMakeLists.txt"
-
-          $copyLines = @(
-            '',
-            '# Copy native C++ DLL beside the Flutter executable',
-            'add_custom_command(TARGET ${BINARY_NAME} POST_BUILD',
-            '  COMMAND ${CMAKE_COMMAND} -E copy_if_different',
-            '    "$<TARGET_FILE:traverse_core>"',
-            '    "$<TARGET_FILE_DIR:${BINARY_NAME}>/traverse_core.dll"',
-            ')'
-          )
-
-          $runnerCmake = Get-Content $runnerCmakePath -Raw
-
-          if ($runnerCmake -notmatch 'add_custom_command\(TARGET \$\{BINARY_NAME\} POST_BUILD') {
-            Add-Content -Path $runnerCmakePath -Value $copyLines
-          }
-      - name: Build Windows 11 64-bit Release EXE
-        run: |
-          flutter pub get
-          flutter build windows --release
-
-      - name: Package Windows Portable ZIP (EXE + DLLs)
-        shell: pwsh
-        run: |
-          Compress-Archive -Path "build/windows/x64/runner/Release/*" -DestinationPath "CTEVT_Traverse_Windows11_x64.zip" -Force
+          New-Item -ItemType Directory -Force -Path dist_win | Out-Null
+          Copy-Item build-win/traverse_calculator.exe dist_win/traverse_calculator.exe
+          windeployqt --release --no-translations dist_win/traverse_calculator.exe
+          Compress-Archive -Path "dist_win/*" -DestinationPath "TraverseCalculator-v3-Windows-x64-Portable.zip" -Force
+          makensis packaging/windows/installer.nsi
+          Get-ChildItem TraverseCalculator-v3-Windows*
 
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-exe-zip
-          path: CTEVT_Traverse_Windows11_x64.zip
+          name: windows-exe
+          path: |
+            TraverseCalculator-v3-Windows-x64-Setup.exe
+            TraverseCalculator-v3-Windows-x64-Portable.zip
 
-  build-android:
-    runs-on: ubuntu-latest
+  build-android-apk:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -82,63 +116,89 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - uses: subosito/flutter-action@v2
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 26 & Platform 34
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+
+      - name: Install Qt ${{ env.QT_VERSION }} (Host Linux)
+        id: qt-host
+        uses: jurplel/install-qt-action@v4
         with:
-          channel: 'stable'
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
 
-      - name: Generate Android scaffold & link native C++17 NDK/CMake
+      - name: Install Qt ${{ env.QT_VERSION }} (Android arm64_v8a)
+        id: qt-android
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: android
+          arch: android_arm64_v8a
+
+      - name: Configure & Build Android APK
+        env:
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
         run: |
-          if [ ! -d "android" ]; then
-            flutter create --platforms=android .
+          ${{ steps.qt-android.outputs.qt_install_dir }}/bin/qt-cmake \
+            -S . -B build-android -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQT_HOST_PATH=${{ steps.qt-host.outputs.qt_install_dir }} \
+            -DANDROID_SDK_ROOT=${{ env.ANDROID_HOME }} \
+            -DANDROID_NDK_ROOT=${{ env.ANDROID_NDK_ROOT }} \
+            -DANDROID_ABI=arm64-v8a \
+            -DBUILD_TESTS=OFF
+          cmake --build build-android --parallel
+          cmake --build build-android --target apk
+
+      - name: Sign & Prepare APK
+        run: |
+          APK_RAW=$(find build-android -name "*.apk" | head -n 1)
+          echo "Found APK: $APK_RAW"
+          if [[ "$APK_RAW" == *"unsigned"* ]]; then
+            keytool -genkeypair -v -keystore release.keystore -alias traverse -keyalg RSA -keysize 2048 -validity 10000 -storepass traverse123 -keypass traverse123 -dname "CN=TraverseCalculator,O=Geomatics,C=NP"
+            ${ANDROID_HOME}/build-tools/34.0.0/apksigner sign --ks release.keystore --ks-pass pass:traverse123 --key-pass pass:traverse123 --out TraverseCalculator-v3-Android.apk "$APK_RAW"
+          else
+            cp "$APK_RAW" TraverseCalculator-v3-Android.apk
           fi
-          python3 - << 'EOF'
-          import os, re
-          kts = "android/app/build.gradle.kts"
-          groovy = "android/app/build.gradle"
-          if os.path.exists(kts):
-              txt = open(kts).read()
-              if "externalNativeBuild" not in txt:
-                  patch = 'android {\n    externalNativeBuild {\n        cmake {\n            path = file("../../native/CMakeLists.txt")\n        }\n    }\n'
-                  txt = txt.replace("android {", patch, 1)
-                  txt = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", txt)
-                  open(kts, "w").write(txt)
-          elif os.path.exists(groovy):
-              txt = open(groovy).read()
-              if "externalNativeBuild" not in txt:
-                  patch = 'android {\n    externalNativeBuild {\n        cmake {\n            path "../../native/CMakeLists.txt"\n        }\n    }\n'
-                  txt = txt.replace("android {", patch, 1)
-                  txt = re.sub(r"minSdkVersion\s+flutter\.minSdkVersion", "minSdkVersion 24", txt)
-                  open(groovy, "w").write(txt)
-          EOF
-
-      - name: Build Android Release APK
-        run: |
-          flutter pub get
-          flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk CTEVT_Traverse_Android.apk
+          ls -lh TraverseCalculator-v3-Android.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: CTEVT_Traverse_Android.apk
+          path: TraverseCalculator-v3-Android.apk
 
   publish-release:
-    needs: [build-windows, build-android]
-    runs-on: ubuntu-latest
+    needs: [build-linux-appimage, build-windows-exe, build-android-apk]
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: release_assets
 
-      - name: Publish GitHub Release with EXE & APK
+      - name: Publish GitHub Release v3
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: CTEVT Traverse Computation Software v1.0.${{ github.run_number }}
+          tag_name: v3
+          name: Traverse Calculator v3
+          draft: false
+          prerelease: false
           body: |
-            ## Downloads
-            - **Windows 11 (64-bit)**: Download `CTEVT_Traverse_Windows11_x64.zip`, extract all files into a folder, and double-click `traverse_comp_app.exe`.
-            - **Android**: Download and install `CTEVT_Traverse_Android.apk`.
+            ## Traverse Calculator v3 (C++17 + Qt 6)
+            Cross-platform offline-first surveying traverse computation software.
+
+            ### Downloads
+            - **Android**: `TraverseCalculator-v3-Android.apk`
+            - **Windows (x64)**: `TraverseCalculator-v3-Windows-x64-Setup.exe` (installer) or `TraverseCalculator-v3-Windows-x64-Portable.zip`
+            - **Linux (x86_64)**: `TraverseCalculator-v3-x86_64.AppImage` (`chmod +x TraverseCalculator-v3-x86_64.AppImage && ./TraverseCalculator-v3-x86_64.AppImage`)
           files: |
-            release_assets/windows-exe-zip/CTEVT_Traverse_Windows11_x64.zip
-            release_assets/android-apk/CTEVT_Traverse_Android.apk
+            release_assets/linux-appimage/TraverseCalculator-v3-x86_64.AppImage
+            release_assets/windows-exe/TraverseCalculator-v3-Windows-x64-Setup.exe
+            release_assets/windows-exe/TraverseCalculator-v3-Windows-x64-Portable.zip
+            release_assets/android-apk/TraverseCalculator-v3-Android.apk
