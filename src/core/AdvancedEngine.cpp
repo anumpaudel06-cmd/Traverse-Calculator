@@ -314,34 +314,39 @@ TraverseResult AdvancedEngine::compute(
     const bool isLink = (config.traverseType == TraverseType::Link);
     const bool isOpen = (config.traverseType == TraverseType::Open);
 
+    auto failEarly = [&](int code, const std::string& msg, const std::string& fix) -> TraverseResult {
+        out.isValid = false;
+        out.validationPassed = false;
+        out.validationStatus = "FAIL";
+        out.errorCode = code;
+        out.errorMessage = msg;
+        out.hardErrors.push_back(msg);
+        if (!fix.empty()) out.hardErrorFixes.push_back(fix);
+        return out;
+    };
+
     const int n = static_cast<int>(stations.size());
     const int minStations = isClosed ? 3 : (isLink ? 2 : 1);
     if (n < minStations) {
-        out.isValid = false;
-        out.errorCode = 2;
-        out.errorMessage = isClosed
+        std::string msg = isClosed
             ? "A closed-loop traverse requires at least 3 stations."
             : (isLink ? "A link traverse requires at least 2 legs/stations."
                       : "An open traverse requires at least 1 leg/station.");
         out.selfChecks.push_back({
             "input_valid", "1. Input & Geometry Validation", CheckStatus::Fail,
             std::to_string(n) + " stations", ">= " + std::to_string(minStations) + " stations",
-            out.errorMessage, "Add more stations to complete the traverse."
+            msg, "Add more stations to complete the traverse."
         });
-        return out;
+        return failEarly(2, msg, "Add more stations so station count >= " + std::to_string(minStations) + ".");
     }
 
     if (!std::isfinite(config.initEasting) || !std::isfinite(config.initNorthing)) {
-        out.isValid = false;
-        out.errorCode = 3;
-        out.errorMessage = "Initial Easting and Northing must be valid numbers.";
-        return out;
+        return failEarly(3, "Initial Easting and Northing must be valid numbers.",
+                         "Enter valid finite numbers for Initial Easting and Initial Northing.");
     }
     if (isLink && (!std::isfinite(config.endEasting) || !std::isfinite(config.endNorthing))) {
-        out.isValid = false;
-        out.errorCode = 3;
-        out.errorMessage = "Link traverse requires valid known Closing Easting and Closing Northing.";
-        return out;
+        return failEarly(3, "Link traverse requires valid known Closing Easting and Closing Northing.",
+                         "Enter valid Closing End Easting and Northing.");
     }
 
     // Validate stations & resolve any per-station known bearings
@@ -357,25 +362,19 @@ TraverseResult AdvancedEngine::compute(
         const auto& st = stations[i];
         std::string name = trimStr(st.stationName);
         if (name.empty()) {
-            out.isValid = false;
-            out.errorCode = 3;
-            out.errorMessage = "Missing station name at row " + std::to_string(i + 1) + ".";
-            return out;
+            return failEarly(3, "Missing station name at row " + std::to_string(i + 1) + ".",
+                             "Fill in the Station name on row " + std::to_string(i + 1) + ".");
         }
         std::string key = toLowerStr(name);
         if (!seenNames.insert(key).second) {
-            out.isValid = false;
-            out.errorCode = 6;
-            out.errorMessage = "Duplicate station name detected: '" + name + "'.";
-            return out;
+            return failEarly(6, "Duplicate station name detected: '" + name + "'.",
+                             "Use unique station names per setup row (closed loop automatically closes back to the first station).");
         }
         stnNames[i] = name;
 
         if (!st.hasDistance || !std::isfinite(st.distance) || st.distance <= 0.0) {
-            out.isValid = false;
-            out.errorCode = 5;
-            out.errorMessage = "Invalid distance at station '" + name + "': must be > 0 " + unitSym + ".";
-            return out;
+            return failEarly(5, "Invalid distance at station '" + name + "': must be > 0 " + unitSym + ".",
+                             "Enter a positive distance (> 0) for station '" + name + "'.");
         }
         distances[i] = st.distance;
 
@@ -384,10 +383,8 @@ TraverseResult AdvancedEngine::compute(
             std::string bErr;
             double b = resolveStationBearing(st, config.angleInputMode, bOk, bErr);
             if (!bOk) {
-                out.isValid = false;
-                out.errorCode = 4;
-                out.errorMessage = "Bearing error at station '" + name + "': " + bErr;
-                return out;
+                return failEarly(4, "Bearing error at station '" + name + "': " + bErr,
+                                 "Correct the bearing DMS/DD format at station '" + name + "'.");
             }
             hasKnownBrg[i] = true;
             knownBrgDeg[i] = b;
@@ -400,10 +397,8 @@ TraverseResult AdvancedEngine::compute(
             std::string aErr;
             obsAngles[i] = resolveInputAngle(st, config, aOk, aErr);
             if (!aOk) {
-                out.isValid = false;
-                out.errorCode = 4;
-                out.errorMessage = "Station '" + name + "': " + aErr;
-                return out;
+                return failEarly(4, "Station '" + name + "': " + aErr,
+                                 "Enter a valid angle observation for station '" + name + "'.");
             }
         } else if (st.hasAngle) {
             bool aOk = false;
@@ -424,15 +419,13 @@ TraverseResult AdvancedEngine::compute(
     }
 
     if (!isDirectBearing && knownBrgIndices.empty()) {
-        out.isValid = false;
-        out.errorCode = 3;
-        out.errorMessage = "Enter at least one known Bearing in the station table (for any station row) so the remaining bearings can be calculated.";
+        std::string msg = "Enter at least one known Bearing in the station table (for any station row) so the remaining bearings can be calculated.";
         out.selfChecks.push_back({
             "brg_ref", "Reference Bearing Check", CheckStatus::Fail,
             "No bearing supplied", ">= 1 station bearing in table",
-            out.errorMessage, "Enter the known bearing of any line/station in the Bearing column of the table."
+            msg, "Enter the known bearing of any line/station in the Bearing column of the table."
         });
-        return out;
+        return failEarly(3, msg, "Enter at least one known bearing in the station table.");
     }
 
     int refIdx = isDirectBearing ? 0 : knownBrgIndices.front();
@@ -491,7 +484,7 @@ TraverseResult AdvancedEngine::compute(
         angMisclosureDeg = sumObs - theoreticalSum;
         angMisclosureSec = angMisclosureDeg * 3600.0;
         totalCorrSec = -angMisclosureSec;
-        const double aConst = (config.angularConstantA > 0.0) ? config.angularConstantA : 60.0;
+        const double aConst = (config.angularConstantA > 0.0) ? config.angularConstantA : 15.0;
         angTolSec = aConst * std::sqrt(static_cast<double>(n));
         angPass = (std::abs(angMisclosureSec) <= angTolSec + 1e-9);
 
@@ -515,7 +508,7 @@ TraverseResult AdvancedEngine::compute(
         angMisclosureSec = angMisclosureDeg * 3600.0;
         totalCorrSec = -angMisclosureSec;
         int spanCount = std::max(1, k2 - k1);
-        const double aConst = (config.angularConstantA > 0.0) ? config.angularConstantA : 60.0;
+        const double aConst = (config.angularConstantA > 0.0) ? config.angularConstantA : 15.0;
         angTolSec = aConst * std::sqrt(static_cast<double>(spanCount));
         angPass = (std::abs(angMisclosureSec) <= angTolSec + 1e-9);
 
@@ -658,6 +651,10 @@ TraverseResult AdvancedEngine::compute(
     out.linearMisclosure = linearMisclosure;
     out.isExactClosure = exactClosure;
     out.relativePrecisionDenom = relPrecDenom;
+    out.roundedLinearMisclosure = std::round(linearMisclosure * 10000.0) / 10000.0;
+    out.roundedRelPrecisionDenom = (exactClosure || isOpen || out.roundedLinearMisclosure <= 1e-12)
+        ? 0.0
+        : (totalDist / out.roundedLinearMisclosure);
     out.targetClosingEasting = targetEndE;
     out.targetClosingNorthing = targetEndN;
 
@@ -904,6 +901,17 @@ TraverseResult AdvancedEngine::compute(
         sr.dispAdjDeltaE = dispAdjDE[i];
         sr.dispAdjDeltaN = dispAdjDN[i];
 
+        auto roundDec = [&](double val) { return std::round(val * scale) / scale; };
+        double unitTol = 0.5 / scale;
+        if (std::abs((roundDec(deltaN[i]) + roundDec(corrN[i])) - dispAdjDN[i]) > unitTol) {
+            sr.latRoundingMismatch = true;
+            out.roundingMismatchLines.push_back(sr.lineName + " (Lat dN)");
+        }
+        if (std::abs((roundDec(deltaE[i]) + roundDec(corrE[i])) - dispAdjDE[i]) > unitTol) {
+            sr.depRoundingMismatch = true;
+            out.roundingMismatchLines.push_back(sr.lineName + " (Dep dE)");
+        }
+
         sr.eastingRaw = eRaw[i];
         sr.northingRaw = nRaw[i];
         sr.dispEasting = eDisp[i];
@@ -1056,16 +1064,22 @@ TraverseResult AdvancedEngine::compute(
     if (!isOpen) {
         bool precLimitSet = (config.minRelativePrecision > 0.0);
         bool precOk = exactClosure || !precLimitSet || (relPrecDenom >= config.minRelativePrecision);
-        bool advWarn = !exactClosure && precOk && relPrecDenom < 2000.0;
+        bool advWarn = !exactClosure && precOk && relPrecDenom < 5000.0;
         CheckStatus st = !precOk ? CheckStatus::Fail : (advWarn ? CheckStatus::Warning : CheckStatus::Pass);
         std::string orderNote = exactClosure ? "Exact" : (relPrecDenom >= 10000 ? "1st Order" : (relPrecDenom >= 5000 ? "2nd Order" : (relPrecDenom >= 2000 ? "3rd Order" : "Below 1:2000")));
+        std::string measStr = exactClosure
+            ? ("Exact (0 " + unitSym + ")")
+            : ("1 : " + fmtNum(relPrecDenom, 0) + " (" + orderNote + ", e_L=" + fmtNum(linearMisclosure, 4) + " " + unitSym + ")");
+        if (!exactClosure && out.roundedRelPrecisionDenom > 0.0 &&
+            std::llround(out.roundedRelPrecisionDenom) != std::llround(relPrecDenom)) {
+            measStr += " [1:" + fmtNum(out.roundedRelPrecisionDenom, 0) + " at 4-dec e_L]";
+        }
         out.selfChecks.push_back({
             "lin_prec", "10. Linear Misclosure & Relative Precision", st,
-            exactClosure ? ("Exact (0 " + unitSym + ")")
-                         : ("1 : " + fmtNum(relPrecDenom, 0) + " (" + orderNote + ", e_L=" + fmtNum(linearMisclosure, 4) + " " + unitSym + ")"),
-            precLimitSet ? ("1 : " + fmtNum(config.minRelativePrecision, 0)) : "1 : 2000 tertiary std",
+            measStr,
+            precLimitSet ? ("1 : " + fmtNum(config.minRelativePrecision, 0) + " (warn < 1:5000)") : "Warn if worse than 1 : 5000",
             !precOk ? "Relative precision fails configured minimum limit."
-                    : (advWarn ? "Precision is below 1:2000 tertiary surveying standard." : "Linear precision passes quality threshold."),
+                    : (advWarn ? "Precision is worse than 1:5000 surveying warning threshold." : "Linear precision passes quality threshold."),
             (st == CheckStatus::Pass) ? "" : "Check distance measurements and angle/bearing conventions."
         });
     } else {
@@ -1121,29 +1135,50 @@ TraverseResult AdvancedEngine::compute(
 
     // 13. Rounding Consistency Check
     {
-        bool rOk = isOpen || (std::abs(out.coordClosureErrE) < 1e-9 && std::abs(out.coordClosureErrN) < 1e-9);
+        bool closeZero = isOpen || (std::abs(out.coordClosureErrE) < 1e-9 && std::abs(out.coordClosureErrN) < 1e-9);
+        bool hasCompDiff = !out.roundingMismatchLines.empty();
+        out.roundingNote = "Adjusted values computed from unrounded data; displayed components may not add exactly due to rounding.";
+        CheckStatus rStatus = !closeZero ? CheckStatus::Fail : (hasCompDiff ? CheckStatus::Warning : CheckStatus::Pass);
+        std::string rExpl = closeZero
+            ? (hasCompDiff
+                ? (out.roundingNote + " Differing by 1 unit of last decimal on: " + [&]() {
+                      std::string s;
+                      for (size_t k = 0; k < out.roundingMismatchLines.size(); ++k) {
+                          if (k > 0) s += ", ";
+                          s += out.roundingMismatchLines[k];
+                      }
+                      return s;
+                  }() + ".")
+                : "Controlled rounding preserved exact closure at display precision.")
+            : "Displayed rounding left non-zero coordinate closure residual.";
         out.selfChecks.push_back({
-            "round_cons", "13. Controlled Rounding Consistency",
-            rOk ? CheckStatus::Pass : CheckStatus::Warning,
+            "round_cons", "13. Controlled Rounding & Component Consistency",
+            rStatus,
             "dE bal=" + fmtSigned(out.totalRoundingAdjE, out.decimalPlaces) + ", dN bal=" + fmtSigned(out.totalRoundingAdjN, out.decimalPlaces),
-            "Zero display drift",
-            isOpen ? "Display values rounded cleanly."
-                   : "Controlled rounding preserved exact closure at display precision.", ""
+            "Zero closure drift (unrounded base)",
+            rExpl,
+            hasCompDiff ? "This is expected when adjusting unrounded values; no manual change needed." : ""
         });
     }
 
-    // 14. Coordinate Closure Check
+    // 14. Coordinate Closure Check (<= 0.001 m default)
     if (!isOpen) {
-        bool cOk = (std::abs(out.coordClosureErrE) <= std::max(1e-7, config.coordClosureTol)) &&
-                   (std::abs(out.coordClosureErrN) <= std::max(1e-7, config.coordClosureTol));
+        double cTolM = (config.coordClosureTol > 0.0) ? config.coordClosureTol : 0.001;
+        double cTolUnits = UnitConverter::convertDistance(cTolM, DistanceUnit::Meters, config.distanceUnit);
+        double rawErrE = eRaw[n] - targetEndE;
+        double rawErrN = nRaw[n] - targetEndN;
+        bool cOk = (std::abs(out.coordClosureErrE) <= cTolUnits + 1e-9) &&
+                   (std::abs(out.coordClosureErrN) <= cTolUnits + 1e-9) &&
+                   (std::abs(rawErrE) <= cTolUnits + 1e-9) &&
+                   (std::abs(rawErrN) <= cTolUnits + 1e-9);
         out.selfChecks.push_back({
             "coord_close", "14. Coordinate Closure Verification",
             cOk ? CheckStatus::Pass : CheckStatus::Fail,
             "Residual dE=" + fmtSigned(out.coordClosureErrE, out.decimalPlaces) + ", dN=" + fmtSigned(out.coordClosureErrN, out.decimalPlaces),
-            "Within +/- " + fmtNum(config.coordClosureTol, 4) + " " + unitSym,
-            cOk ? "Closing coordinates match target control coordinates."
+            "<= +/- " + fmtNum(cTolUnits, 3) + " " + unitSym,
+            cOk ? "Closing coordinates match target control coordinates within " + fmtNum(cTolUnits, 3) + " " + unitSym + "."
                 : "Closing coordinates exceed closure tolerance.",
-            cOk ? "" : "Verify control coordinates and precision settings."
+            cOk ? "" : "Recompute from unrounded values and verify control coordinates."
         });
     } else {
         out.selfChecks.push_back({
@@ -1180,17 +1215,85 @@ TraverseResult AdvancedEngine::compute(
         });
     }
 
-    std::vector<std::string> warns;
-    for (const auto& c : out.selfChecks) {
-        if (c.status == CheckStatus::Fail || c.status == CheckStatus::Warning) {
-            warns.push_back(c.title + ": " + c.explanation);
+    // 16. Level Closure Verification (<= 0.005 * sqrt(km) m; never invent missing elevations)
+    {
+        std::vector<std::string> missingElev;
+        for (const auto& sr : out.stations) {
+            if (!sr.hasElevation) missingElev.push_back(sr.stationName);
+        }
+        double totalKm = std::max(1e-9, UnitConverter::convertDistance(totalDist, config.distanceUnit, DistanceUnit::Meters) / 1000.0);
+        double lvlConstM = (config.levelClosureConstM > 0.0) ? config.levelClosureConstM : 0.005;
+        double lvlTolM = lvlConstM * std::sqrt(totalKm);
+        double lvlTolUnits = UnitConverter::convertDistance(lvlTolM, DistanceUnit::Meters, config.distanceUnit);
+        out.levelTolerance = lvlTolUnits;
+
+        if (!missingElev.empty()) {
+            std::string missStr;
+            for (size_t k = 0; k < missingElev.size(); ++k) {
+                if (k > 0) missStr += ", ";
+                missStr += missingElev[k];
+            }
+            out.missingElevationStations = missStr;
+            out.levelClosureChecked = false;
+            out.levelClosurePass = false;
+            out.levelClosureStatus = "Level closure: NOT CHECKED — missing elevation at station " + missStr;
+            out.selfChecks.push_back({
+                "level_closure", "16. Level Closure Verification (0.005*sqrt(km))", CheckStatus::Warning,
+                "NOT CHECKED (missing: " + missStr + ")",
+                "<= +/- " + fmtNum(lvlTolUnits, 4) + " " + unitSym,
+                "No level observation at " + missStr + "; level closure not checked. Missing cells marked N/A.",
+                "Record field level observation at station " + missStr + " if vertical closure check is required."
+            });
+        } else {
+            double lvlErr = 0.0;
+            if (isClosed && config.hasInitElevation) {
+                lvlErr = out.stations[0].elevation - config.initElevation;
+            } else if (isLink && config.hasClosingElevation) {
+                lvlErr = out.stations.back().elevation - config.endElevation;
+            }
+            out.levelClosureChecked = true;
+            out.levelMisclosure = lvlErr;
+            out.levelClosurePass = (std::abs(lvlErr) <= lvlTolUnits + 1e-9);
+            out.levelClosureStatus = std::string("Level closure: ") + (out.levelClosurePass ? "PASS" : "FAIL") +
+                " (" + fmtSigned(lvlErr, out.decimalPlaces) + " " + unitSym + " vs +/- " + fmtNum(lvlTolUnits, 4) + " " + unitSym + ")";
+            out.selfChecks.push_back({
+                "level_closure", "16. Level Closure Verification (0.005*sqrt(km))",
+                out.levelClosurePass ? CheckStatus::Pass : CheckStatus::Fail,
+                fmtSigned(lvlErr, out.decimalPlaces) + " " + unitSym,
+                "<= +/- " + fmtNum(lvlTolUnits, 4) + " " + unitSym,
+                out.levelClosurePass ? "All station elevations are present and level closure is within allowable limit."
+                                     : "Level loop closure exceeds allowable 0.005*sqrt(km) tolerance.",
+                out.levelClosurePass ? "" : "Verify benchmark and leveling foresight/backsight bookings."
+            });
         }
     }
-    if (!warns.empty()) {
-        out.warningMessage = warns.front();
-        if (warns.size() > 1) {
-            out.warningMessage += " (+" + std::to_string(warns.size() - 1) + " more checks)";
+
+    for (const auto& c : out.selfChecks) {
+        if (c.status == CheckStatus::Fail) {
+            out.hardErrors.push_back(c.title + ": " + c.explanation);
+            if (!c.suggestion.empty()) out.hardErrorFixes.push_back(c.suggestion);
+        } else if (c.status == CheckStatus::Warning) {
+            out.warnings.push_back(c.explanation);
         }
+    }
+
+    if (!out.hardErrors.empty()) {
+        out.validationStatus = "FAIL";
+        out.validationPassed = false;
+        out.warningMessage = out.hardErrors.front();
+        if (out.hardErrors.size() > 1) {
+            out.warningMessage += " (+" + std::to_string(out.hardErrors.size() - 1) + " more failures)";
+        }
+    } else if (!out.warnings.empty()) {
+        out.validationStatus = "PASS WITH WARNINGS";
+        out.validationPassed = true;
+        out.warningMessage = out.warnings.front();
+        if (out.warnings.size() > 1) {
+            out.warningMessage += " (+" + std::to_string(out.warnings.size() - 1) + " more warnings)";
+        }
+    } else {
+        out.validationStatus = "PASS";
+        out.validationPassed = true;
     }
 
     out.isValid = true;

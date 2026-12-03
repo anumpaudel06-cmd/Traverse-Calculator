@@ -136,9 +136,12 @@ struct TraverseProjectConfig {
 
     // Tolerance & precision settings
     double maxAngularMisclosureSec = 300.0; // Legacy fixed max sec
-    double angularConstantA = 60.0;         // Advanced: a * sqrt(n) arcsec
-    double minRelativePrecision = 1000.0;   // 1 : N (0 = advisory only)
-    double coordClosureTol = 0.01;          // Coordinate closure check tolerance
+    double angularConstantA = 15.0;         // Advanced: a * sqrt(n) arcsec (default 15"√n)
+    double minRelativePrecision = 0.0;      // User fail limit 1 : N (0 = advisory; < 5000 always warns)
+    double coordClosureTol = 0.001;         // Coordinate closure check tolerance (<= 0.001 m)
+    double levelClosureConstM = 0.005;      // Level loop closure tolerance <= 0.005 * sqrt(km)
+    bool hasClosingElevation = false;
+    double endElevation = 0.0;
 };
 
 struct StationResult {
@@ -193,6 +196,8 @@ struct StationResult {
     double areaTermEN = 0.0;
     double areaTermNE = 0.0;
     double dmdValue = 0.0;
+    bool latRoundingMismatch = false;
+    bool depRoundingMismatch = false;
     std::string remarks;
 };
 
@@ -287,6 +292,23 @@ struct TraverseResult {
     bool detectedClockwise = false;
     bool hasSelfIntersection = false;
     std::string selfIntersectionInfo;
+
+    // Deterministic validation pipeline status & level closure
+    std::string validationStatus = "FAIL"; // "PASS", "PASS WITH WARNINGS", "FAIL"
+    bool validationPassed = false;
+    std::vector<std::string> hardErrors;
+    std::vector<std::string> hardErrorFixes;
+    std::vector<std::string> warnings;
+    std::vector<std::string> roundingMismatchLines;
+    std::string roundingNote;
+    bool levelClosureChecked = false;
+    bool levelClosurePass = false;
+    double levelMisclosure = 0.0;
+    double levelTolerance = 0.0;
+    std::string levelClosureStatus;
+    std::string missingElevationStations;
+    double roundedLinearMisclosure = 0.0;
+    double roundedRelPrecisionDenom = 0.0;
 
     std::vector<StationResult> stations;
     std::vector<SelfCheckItem> selfChecks;

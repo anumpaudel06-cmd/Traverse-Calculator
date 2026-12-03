@@ -443,7 +443,9 @@ std::string handleBackendRequest(const std::string& requestJson, const std::stri
             std::string err;
             if (!StorageService::jsonToProject(params.at("project"), p, err)) return makeErr(err).dump();
             TraverseResult res = TraverseEngine::compute(p.config, p.stations);
-            if (!res.isValid) return makeErr(res.errorMessage).dump();
+            if (!res.isValid || !res.validationPassed) {
+                return makeErr("VALIDATION FAILED: " + (res.hardErrors.empty() ? res.errorMessage : res.hardErrors.front())).dump();
+            }
             std::string bytes = SpreadsheetService::buildCsvBytes(res);
             return nlohmann::json({
                 {"ok", true},
@@ -457,8 +459,12 @@ std::string handleBackendRequest(const std::string& requestJson, const std::stri
             std::string err;
             if (!StorageService::jsonToProject(params.at("project"), p, err)) return makeErr(err).dump();
             TraverseResult res = TraverseEngine::compute(p.config, p.stations);
+            if (!res.isValid || !res.validationPassed) {
+                return makeErr("VALIDATION FAILED: " + (res.hardErrors.empty() ? res.errorMessage : res.hardErrors.front())).dump();
+            }
             std::vector<std::string> headers = params.value("headers", std::vector<std::string>{});
             std::vector<std::vector<std::string>> rows = params.value("rows", std::vector<std::vector<std::string>>{});
+            for (auto& rw : rows) rw.resize(headers.size(), "");
             PdfExportOptions opts;
             opts.useA3 = params.value("useA3", false);
             opts.landscape = params.value("landscape", true);

@@ -54,7 +54,24 @@ int main() {
         auto stnsRef0 = TraverseEngine::createSampleStations();
         TraverseResult r0 = TraverseEngine::compute(cfg, stnsRef0);
         CHECK(r0.isValid);
-        CHECK(r0.selfChecks.size() == 15);
+        CHECK(r0.validationPassed);
+        CHECK(r0.validationStatus == "PASS WITH WARNINGS");
+        CHECK(r0.selfChecks.size() == 16);
+        CHECK(r0.levelClosureStatus.find("missing elevation at station C") != std::string::npos);
+        CHECK(!r0.roundingMismatchLines.empty());
+        CHECK(!r0.roundingNote.empty());
+        {
+            std::string csv = SpreadsheetService::buildCsvBytes(r0);
+            CHECK(csv.find(",N/A,No level obs") != std::string::npos);
+            CHECK(csv.find("6,A,,,,,,,,,,,,,1000.000,1000.000,256.450,Closing") != std::string::npos);
+            auto cfgFail = cfg;
+            cfgFail.angularConstantA = 1.0; // Force angular tolerance hard error
+            TraverseResult rFail = TraverseEngine::compute(cfgFail, stnsRef0);
+            CHECK(!rFail.validationPassed);
+            CHECK(rFail.validationStatus == "FAIL");
+            CHECK(!rFail.hardErrors.empty());
+            CHECK(SpreadsheetService::buildCsvBytes(rFail).empty());
+        }
 
         // Now clear bearing on row 0 and enter the computed bearing on row 3 ('D')!
         auto stnsRef3 = stnsRef0;

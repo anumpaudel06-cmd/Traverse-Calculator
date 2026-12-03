@@ -33,7 +33,10 @@ function rpc(method, params = {}) {
     const boot = await rpc('startupRestore', {});
     assert.strictEqual(boot.ok, true);
     assert.strictEqual(boot.result.isValid, true);
-    assert.strictEqual(boot.result.selfChecks.length, 15);
+    assert.strictEqual(boot.result.validationPassed, true);
+    assert.strictEqual(boot.result.validationStatus, 'PASS WITH WARNINGS');
+    assert.strictEqual(boot.result.selfChecks.length, 16);
+    assert.ok(boot.result.levelClosureStatus.includes('missing elevation at station C'));
 
     // Move known bearing to station index 2 ('C') instead of station 0 ('A')!
     const origBrgC = boot.result.stations[2].bearingDms;
@@ -68,6 +71,20 @@ function rpc(method, params = {}) {
     assert.strictEqual(pdf.ok, true);
     const pdfRaw = Buffer.from(pdf.base64, 'base64').toString('ascii', 0, 5);
     assert.strictEqual(pdfRaw, '%PDF-');
+
+    // CSV closing row & N/A check
+    const csvResp = await rpc('exportCsv', { project: comp.project });
+    assert.strictEqual(csvResp.ok, true);
+    const csvText = Buffer.from(csvResp.base64, 'base64').toString('utf8');
+    assert.ok(csvText.includes(',N/A,No level obs'));
+    assert.ok(csvText.includes('6,A,,,,,,,,,,,,,1000.000,1000.000,256.450,Closing'));
+
+    // Hard Error blocking check
+    const failProj = JSON.parse(JSON.stringify(comp.project));
+    failProj.angularConstantA = 1.0;
+    const failCsv = await rpc('exportCsv', { project: failProj });
+    assert.strictEqual(failCsv.ok, false);
+    assert.ok(failCsv.error.includes('VALIDATION FAILED'));
 
     console.log('NODE.JS <-> C++ BACKEND RPC TESTS PASSED!');
     proc.kill();

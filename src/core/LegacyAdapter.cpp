@@ -289,6 +289,9 @@ TraverseResult LegacyAdapter::compute(
     out.linearMisclosure = nativeSum.linear_misclosure;
     out.isExactClosure = (nativeSum.is_exact_closure == 1);
     out.relativePrecisionDenom = nativeSum.relative_precision_denom;
+    out.roundedLinearMisclosure = std::round(out.linearMisclosure * 10000.0) / 10000.0;
+    out.roundedRelPrecisionDenom = (out.isExactClosure || out.roundedLinearMisclosure <= 1e-12)
+        ? 0.0 : (out.totalDistance / out.roundedLinearMisclosure);
     out.closingLineDistance = nativeSum.linear_misclosure;
     out.closingLineBearingDeg = out.isExactClosure ? 0.0 : normalizeBearing(radToDeg(std::atan2(-nativeSum.sum_delta_e, -nativeSum.sum_delta_n)));
     out.closingLineBearingDms = out.isExactClosure ? "Exact (0.000)" : formatDms(out.closingLineBearingDeg, true, false, false);
@@ -371,6 +374,25 @@ TraverseResult LegacyAdapter::compute(
     out.dmdAreaSqUnits = 0.5 * std::abs(dmdSum);
     out.dmdAreaSqM = out.dmdAreaSqUnits;
 
+    // Detect displayed component rounding differences & missing elevations
+    const double scale = std::pow(10.0, static_cast<double>(out.decimalPlaces));
+    const double unitTol = 0.5 / scale;
+    auto roundDec = [&](double val) { return std::round(val * scale) / scale; };
+    std::vector<std::string> missingElev;
+    for (int i = 0; i < n; ++i) {
+        auto& sr = out.stations[i];
+        if (!sr.hasElevation) missingElev.push_back(sr.stationName);
+        if (std::abs((roundDec(sr.deltaNRaw) + roundDec(sr.corrNRaw)) - sr.dispAdjDeltaN) > unitTol) {
+            sr.latRoundingMismatch = true;
+            out.roundingMismatchLines.push_back(sr.lineName + " (Lat dN)");
+        }
+        if (std::abs((roundDec(sr.deltaERaw) + roundDec(sr.corrERaw)) - sr.dispAdjDeltaE) > unitTol) {
+            sr.depRoundingMismatch = true;
+            out.roundingMismatchLines.push_back(sr.lineName + " (Dep dE)");
+        }
+    }
+    out.roundingNote = "Adjusted values computed from unrounded data; displayed components may not add exactly due to rounding.";
+
     // Self-check diagnostics
     out.selfChecks.push_back({
         "ang_tol", "Angular Misclosure vs Tolerance", CheckStatus::Pass,
@@ -392,20 +414,35 @@ TraverseResult LegacyAdapter::compute(
         "All bearings propagated from reference station " + out.referenceStationName + " and closed back cleanly.", ""
     });
     bool precOk = out.isExactClosure || (config.minRelativePrecision <= 0.0) || (out.relativePrecisionDenom >= config.minRelativePrecision);
-    bool tertiaryWarn = !out.isExactClosure && out.relativePrecisionDenom < 2000.0;
+    bool tertiaryWarn = !out.isExactClosure && precOk && out.relativePrecisionDenom < 5000.0;
     out.selfChecks.push_back({
         "lin_prec", "Linear Misclosure & Precision Ratio",
         !precOk ? CheckStatus::Fail : (tertiaryWarn ? CheckStatus::Warning : CheckStatus::Pass),
         out.isExactClosure ? "Exact (0 m)" : ("1 : " + fmtNum(out.relativePrecisionDenom, 0) + " (" + fmtNum(out.linearMisclosure, 4) + " m)"),
-        config.minRelativePrecision > 0 ? ("1 : " + fmtNum(config.minRelativePrecision, 0)) : "1 : 2000 advisory",
-        tertiaryWarn ? "Relative precision is below 1:2000 tertiary traverse standard." : "Linear precision satisfies threshold.",
+        config.minRelativePrecision > 0 ? ("1 : " + fmtNum(config.minRelativePrecision, 0) + " (warn < 1:5000)") : "Warn if worse than 1 : 5000",
+        tertiaryWarn ? "Relative precision is worse than 1:5000 surveying warning threshold." : "Linear precision satisfies threshold.",
         tertiaryWarn ? "Verify tape/EDM distances and station centering." : ""
     });
+    if (!out.roundingMismatchLines.empty()) {
+        std::string lines;
+        for (size_t k = 0; k < out.roundingMismatchLines.size(); ++k) {
+            if (k > 0) lines += ", ";
+            lines += out.roundingMismatchLines[k];
+        }
+        out.selfChecks.push_back({
+            "round_cons", "Controlled Rounding & Component Consistency", CheckStatus::Warning,
+            "Differs by 0.001 on: " + lines, "Unrounded balance",
+            out.roundingNote + " (" + lines + ")", ""
+        });
+    }
+    double cTolM = (config.coordClosureTol > 0.0) ? config.coordClosureTol : 0.001;
+    bool cCloseOk = (std::abs(out.coordClosureErrE) <= cTolM + 1e-9 && std::abs(out.coordClosureErrN) <= cTolM + 1e-9);
     out.selfChecks.push_back({
         "coord_close", "Coordinate Closure",
-        (std::abs(out.coordClosureErrE) < 1e-9 && std::abs(out.coordClosureErrN) < 1e-9) ? CheckStatus::Pass : CheckStatus::Fail,
+        cCloseOk ? CheckStatus::Pass : CheckStatus::Fail,
         "dE=" + fmtNum(out.coordClosureErrE, out.decimalPlaces) + ", dN=" + fmtNum(out.coordClosureErrN, out.decimalPlaces),
-        "0, 0", "Closing coordinates match starting station coordinates.", ""
+        "<= +/- " + fmtNum(cTolM, 3) + " m",
+        cCloseOk ? "Closing coordinates match starting station coordinates." : "Closing coordinates exceed closure tolerance.", ""
     });
     out.selfChecks.push_back({
         "area_dmd", "Area Cross-Check (Shoelace vs DMD)",
@@ -413,6 +450,59 @@ TraverseResult LegacyAdapter::compute(
         "Shoelace=" + fmtNum(out.areaSqM, 3) + " m2 | DMD=" + fmtNum(out.dmdAreaSqM, 3) + " m2",
         "Exact match", "Coordinate Shoelace area matches Double Meridian Distance (DMD) area.", ""
     });
+
+    double lvlConstM = (config.levelClosureConstM > 0.0) ? config.levelClosureConstM : 0.005;
+    double lvlTolM = lvlConstM * std::sqrt(std::max(1e-9, out.totalDistance / 1000.0));
+    out.levelTolerance = lvlTolM;
+    if (!missingElev.empty()) {
+        std::string missStr;
+        for (size_t k = 0; k < missingElev.size(); ++k) {
+            if (k > 0) missStr += ", ";
+            missStr += missingElev[k];
+        }
+        out.missingElevationStations = missStr;
+        out.levelClosureChecked = false;
+        out.levelClosurePass = false;
+        out.levelClosureStatus = "Level closure: NOT CHECKED — missing elevation at station " + missStr;
+        out.selfChecks.push_back({
+            "level_closure", "Level Closure Verification (0.005*sqrt(km))", CheckStatus::Warning,
+            "NOT CHECKED (missing: " + missStr + ")", "<= +/- " + fmtNum(lvlTolM, 4) + " m",
+            "No level observation at " + missStr + "; level closure not checked.", ""
+        });
+    } else {
+        double lvlErr = config.hasInitElevation ? (out.stations[0].elevation - config.initElevation) : 0.0;
+        out.levelClosureChecked = true;
+        out.levelMisclosure = lvlErr;
+        out.levelClosurePass = (std::abs(lvlErr) <= lvlTolM + 1e-9);
+        out.levelClosureStatus = std::string("Level closure: ") + (out.levelClosurePass ? "PASS" : "FAIL") +
+            " (" + fmtSigned(lvlErr, out.decimalPlaces) + " m vs +/- " + fmtNum(lvlTolM, 4) + " m)";
+        out.selfChecks.push_back({
+            "level_closure", "Level Closure Verification (0.005*sqrt(km))",
+            out.levelClosurePass ? CheckStatus::Pass : CheckStatus::Fail,
+            fmtSigned(lvlErr, out.decimalPlaces) + " m", "<= +/- " + fmtNum(lvlTolM, 4) + " m",
+            out.levelClosurePass ? "Level closure within 0.005*sqrt(km) limit." : "Level closure exceeds 0.005*sqrt(km) limit.", ""
+        });
+    }
+
+    for (const auto& c : out.selfChecks) {
+        if (c.status == CheckStatus::Fail) {
+            out.hardErrors.push_back(c.title + ": " + c.explanation);
+            if (!c.suggestion.empty()) out.hardErrorFixes.push_back(c.suggestion);
+        } else if (c.status == CheckStatus::Warning) {
+            out.warnings.push_back(c.explanation);
+        }
+    }
+    if (!out.hardErrors.empty()) {
+        out.validationStatus = "FAIL";
+        out.validationPassed = false;
+    } else if (!out.warnings.empty()) {
+        out.validationStatus = "PASS WITH WARNINGS";
+        out.validationPassed = true;
+        if (out.warningMessage.empty()) out.warningMessage = out.warnings.front();
+    } else {
+        out.validationStatus = "PASS";
+        out.validationPassed = true;
+    }
 
     return out;
 }

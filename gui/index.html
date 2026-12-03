@@ -142,6 +142,8 @@
             <label>Ang. Tol. a (a√n)<input id="pAngA" type="number" step="any" /></label>
             <label>Legacy Max Err (")<input id="pLegacyMax" type="number" step="any" /></label>
             <label>Min Prec (1:N)<input id="pMinPrec" type="number" step="any" /></label>
+            <label>Coord Tol (m)<input id="pCoordTol" type="number" step="any" /></label>
+            <label>Level Tol (m/√km)<input id="pLevelTol" type="number" step="any" /></label>
             <label class="link-only hidden">Closing End Easting<input id="pEndE" type="number" step="any" /></label>
             <label class="link-only hidden">Closing End Northing<input id="pEndN" type="number" step="any" /></label>
           </div>
@@ -202,7 +204,9 @@
             </div>
           </div>
 
-          <div class="paper-form">
+          <div id="formValidationBox" class="banner error hidden"></div>
+
+          <div id="formPaperWrap" class="paper-form">
             <div class="form-top-note">
               <input id="fTopNote" class="form-inline-input right" type="text" />
             </div>
@@ -222,6 +226,7 @@
               <input id="fFooterLeft" class="form-inline-input" type="text" />
               <input id="fFooterRight" class="form-inline-input right" type="text" />
             </div>
+            <div id="formNotesFooter" class="form-meta-bar" style="margin-top:8px; text-align:left; white-space:pre-line;"></div>
           </div>
         </div>
       </section>

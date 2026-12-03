@@ -138,7 +138,7 @@
     const mapNum = [
       ['pInitE', 'initEasting'], ['pInitN', 'initNorthing'], ['pEndE', 'endEasting'],
       ['pEndN', 'endNorthing'], ['pAngA', 'angularConstantA'], ['pLegacyMax', 'maxAngularMisclosureSec'],
-      ['pMinPrec', 'minRelativePrecision']
+      ['pMinPrec', 'minRelativePrecision'], ['pCoordTol', 'coordClosureTol'], ['pLevelTol', 'levelClosureConstM']
     ];
     mapNum.forEach(([id, key]) => {
       $(id).addEventListener('input', () => {
@@ -196,9 +196,11 @@
     $('pInitZ').value = p.hasInitElevation ? String(p.initElevation ?? '') : '';
     $('pEndE').value = p.endEasting ?? 1000;
     $('pEndN').value = p.endNorthing ?? 1000;
-    $('pAngA').value = p.angularConstantA ?? 60;
+    $('pAngA').value = p.angularConstantA ?? 15;
     $('pLegacyMax').value = p.maxAngularMisclosureSec ?? 300;
-    $('pMinPrec').value = p.minRelativePrecision ?? 1000;
+    $('pMinPrec').value = p.minRelativePrecision ?? 0;
+    $('pCoordTol').value = p.coordClosureTol ?? 0.001;
+    $('pLevelTol').value = p.levelClosureConstM ?? 0.005;
 
     const isLink = (p.traverseType === 1);
     document.querySelectorAll('.link-only').forEach(el => el.classList.toggle('hidden', !isLink));
@@ -348,10 +350,14 @@
       return;
     }
 
-    if (!r.isValid) {
-      banner.textContent = 'Validation Error: ' + r.errorMessage;
+    if (!r.isValid || !r.validationPassed) {
+      const errs = (r.hardErrors && r.hardErrors.length) ? r.hardErrors.join(' | ') : (r.errorMessage || 'Check failed');
+      banner.textContent = 'VALIDATION FAILED: ' + errs;
       banner.className = 'banner error';
       $('quickSummaryCard').classList.add('hidden');
+    } else if (r.warnings && r.warnings.length) {
+      banner.textContent = 'PASS WITH WARNINGS: ' + r.warnings.join(' | ');
+      banner.className = 'banner warn';
     } else if (r.warningMessage) {
       banner.textContent = 'Check Notice: ' + r.warningMessage;
       banner.className = 'banner warn';
@@ -361,21 +367,22 @@
 
     updateObsComputedBearingsOnly();
 
-    if (r.isValid) {
+    if (r.isValid && r.validationPassed) {
       const p = r.decimalPlaces;
       const u = r.distanceUnit === 1 ? 'ft' : 'm';
       const a = r.distanceUnit === 1 ? 'ft²' : 'm²';
-      const prec = r.traverseType === 2 ? 'Open' : (r.isExactClosure ? 'Exact' : `1 : ${Math.round(r.relativePrecisionDenom)}`);
+      const prec = r.traverseType === 2 ? 'Open' : (r.isExactClosure ? 'Exact' : `1 : ${Math.round(r.relativePrecisionDenom).toLocaleString()}`);
       $('quickSummaryCard').classList.remove('hidden');
       $('quickSummaryGrid').innerHTML = [
+        ['Validation', esc(r.validationStatus || 'PASS')],
         ['Ref Bearing Stn', `${esc(r.referenceStationName || '-')} (${esc(r.stations[r.referenceBearingIndex]?.bearingDms || '')})`],
         ['Angular Misclosure', `${r.angularMisclosureSec.toFixed(2)}" (tol ±${r.angularToleranceSec.toFixed(1)}")`],
         ['Total Distance', `${r.totalDistance.toFixed(p)} ${u}`],
         ['Linear Misclosure', `${r.linearMisclosure.toFixed(4)} ${u}`],
         ['Relative Precision', prec],
-        ['Closing Line', `${r.closingLineBearingDms} (${r.closingLineDistance.toFixed(4)} ${u})`],
-        ['Area (Shoelace)', `${r.areaSqUnits.toFixed(3)} ${a} (${r.areaHectares.toFixed(5)} ha)`],
-        ['Area (DMD Cross-Chk)', `${r.dmdAreaSqUnits.toFixed(3)} ${a}`]
+        ['Coord Closure Err', `dE=${r.coordClosureErrE.toFixed(p)}, dN=${r.coordClosureErrN.toFixed(p)}`],
+        ['Area (Shoelace)', `${r.areaSqM.toFixed(3)} m² (${r.areaHectares.toFixed(5)} ha)`],
+        ['Level Closure', esc(r.levelClosureStatus || 'N/A')]
       ].map(([k, v]) => `<div class="metric-box"><small>${k}</small><strong>${v}</strong></div>`).join('');
 
       const counts = [0, 0, 0, 0];
@@ -402,8 +409,8 @@
     const u = (state.project?.distanceUnit === 1) ? 'ft' : 'm';
     return [
       'S.N', 'Station', 'Observed Angle', 'Ang. Corr.', 'Corrected Angle',
-      'Line', 'Fore Bearing', `Distance (${u})`, `Lat ΔN (${u})`, 'Corr ΔN', `Adj ΔN (${u})`,
-      `Dep ΔE (${u})`, 'Corr ΔE', `Adj ΔE (${u})`, `Easting (${u})`, `Northing (${u})`,
+      'Line', 'Fore Bearing', `Distance (${u})`, `Lat dN (${u})`, 'Corr dN', `Adj dN (${u})`,
+      `Dep dE (${u})`, 'Corr dE', `Adj dE (${u})`, `Easting (${u})`, `Northing (${u})`,
       `Elev (${u})`, 'Remarks'
     ];
   }
@@ -415,7 +422,7 @@
   function buildFormBaseRows() {
     const r = state.result;
     const p = state.project;
-    if (!r || !r.isValid) return [];
+    if (!r || !r.isValid || !r.validationPassed) return [];
     const dec = r.decimalPlaces;
     const fs = (v) => (v >= 0 ? '+' : '') + v.toFixed(dec);
     const rows = r.stations.map(s => [
@@ -424,15 +431,18 @@
       fs(s.deltaNRaw), fs(s.corrNRaw), fs(s.dispAdjDeltaN),
       fs(s.deltaERaw), fs(s.corrERaw), fs(s.dispAdjDeltaE),
       s.dispEasting.toFixed(dec), s.dispNorthing.toFixed(dec),
-      s.hasElevation ? s.elevation.toFixed(dec) : '', s.remarks || ''
+      s.hasElevation ? s.elevation.toFixed(dec) : 'N/A', s.remarks || ''
     ]);
     const first = r.stations[0];
+    const closeElev = (r.traverseType === 0)
+      ? (first.hasElevation ? first.elevation.toFixed(dec) : (p.hasInitElevation ? Number(p.initElevation).toFixed(dec) : 'N/A'))
+      : 'N/A';
     rows.push([
       String(r.stations.length + 1),
       r.traverseType === 0 ? first.stationName : (r.traverseType === 1 ? 'END' : 'FINAL'),
       '', '', '', '', '', '', '', '', '', '', '', '',
       r.dispClosingEasting.toFixed(dec), r.dispClosingNorthing.toFixed(dec),
-      (r.traverseType === 0 && first.hasElevation) ? first.elevation.toFixed(dec) : '',
+      closeElev,
       r.traverseType === 0 ? 'Closing' : 'End'
     ]);
     return rows;
@@ -441,6 +451,20 @@
   function renderFormTab() {
     const p = state.project;
     if (!p) return;
+    const r = state.result;
+    const vbox = $('formValidationBox');
+    const paper = $('formPaperWrap');
+    if (!r || !r.isValid || !r.validationPassed) {
+      paper.classList.add('hidden');
+      vbox.classList.remove('hidden');
+      const errs = (r && r.hardErrors && r.hardErrors.length) ? r.hardErrors : [r?.errorMessage || 'No valid computation'];
+      const fixes = (r && r.hardErrorFixes && r.hardErrorFixes.length) ? r.hardErrorFixes : ['Fix input errors or tolerances and recompute.'];
+      vbox.innerHTML = `<strong>VALIDATION FAILED</strong><br>Hard Errors:<br>• ${errs.map(esc).join('<br>• ')}<br><br>Required Fixes:<br>• ${fixes.map(esc).join('<br>• ')}`;
+      return;
+    }
+    vbox.classList.add('hidden');
+    paper.classList.remove('hidden');
+
     const fs = p.formState || (p.formState = {});
     $('fTopNote').value = fs.topRightNote || 'For Academic / Professional Surveying Use';
     $('fHeaderOrg').value = fs.headerOrg || 'SURVEYING & GEOMATICS COMPUTATION';
@@ -456,7 +480,7 @@
     $('formHeadRow').innerHTML = headers.map(h => `<th>${esc(h)}</th>`).join('');
 
     const baseRows = buildFormBaseRows();
-    const extraRows = fs.extraRows || [];
+    const extraRows = (fs.extraRows || []).map(row => Array.from({ length: 18 }, (_, i) => row[i] || ''));
     const allRows = [...baseRows, ...extraRows];
     const overrides = fs.cellOverrides || {};
     const lockedSet = new Set(fs.lockedCells || []);
@@ -499,6 +523,20 @@
       }
       tbody.appendChild(tr);
     });
+
+    const u = r.distanceUnit === 1 ? 'ft' : 'm';
+    const prec = r.traverseType === 2 ? 'Open' : (r.isExactClosure ? 'Exact' : `1:${Math.round(r.relativePrecisionDenom).toLocaleString()}`);
+    const precRange = (r.roundedRelPrecisionDenom && Math.round(r.roundedRelPrecisionDenom) !== Math.round(r.relativePrecisionDenom))
+      ? ` (1:${Math.round(r.roundedRelPrecisionDenom).toLocaleString()} using 4-dec e_L)` : '';
+    const notesLines = [
+      `Validation: ${r.validationStatus} | Angular Err: ${r.angularMisclosureSec >= 0 ? '+' : ''}${r.angularMisclosureSec.toFixed(2)}" | Linear Err: ${r.linearMisclosure.toFixed(4)} ${u} | Precision: ${prec}${precRange} | Area: ${r.areaSqM.toFixed(3)} m² (${r.areaHectares.toFixed(5)} ha)`,
+      r.levelClosureStatus || '',
+      `Note: ${r.roundingNote || 'Adjusted values computed from unrounded data; displayed components may not add exactly due to rounding.'}`
+    ];
+    if (r.warnings && r.warnings.length) {
+      notesLines.push('Warnings: ' + r.warnings.join(' | '));
+    }
+    $('formNotesFooter').textContent = notesLines.filter(Boolean).join('\n');
   }
 
   function getCurrentFormTableData() {
@@ -517,6 +555,11 @@
     const container = $('stepsContainer');
     if (!r || !r.isValid) {
       container.innerHTML = '<div class="card"><p class="muted">Compute a valid traverse to inspect all 18 calculation steps.</p></div>';
+      return;
+    }
+    if (!r.validationPassed) {
+      const errs = (r.hardErrors || []).map(esc).join('\n• ');
+      container.innerHTML = `<div class="card step-card"><h3>VALIDATION FAILED — Adjusted Steps Blocked</h3><pre>Hard Errors:\n• ${errs}</pre></div>`;
       return;
     }
     const p = r.decimalPlaces;
@@ -742,21 +785,22 @@
   function renderCoordsTable() {
     const r = state.result;
     const tbody = $('coordsBody');
-    if (!r || !r.isValid) { tbody.innerHTML = ''; return; }
+    if (!r || !r.isValid || !r.validationPassed) { tbody.innerHTML = ''; return; }
     const dec = r.decimalPlaces;
     let html = r.stations.map(s => `<tr>
       <td>${s.index + 1}</td><td>${esc(s.pointId)}</td><td>${esc(s.stationName)}</td><td>${esc(s.lineName)}</td>
       <td>${esc(s.bearingDms)}</td><td>${esc(s.backBearingDms)}</td><td>${esc(s.quadrantBearing)}</td>
       <td>${s.dispEasting.toFixed(dec)}</td><td>${s.dispNorthing.toFixed(dec)}</td>
-      <td>${s.hasElevation ? s.elevation.toFixed(dec) : ''}</td><td>${esc(s.remarks)}</td>
+      <td>${s.hasElevation ? s.elevation.toFixed(dec) : 'N/A'}</td><td>${esc(s.remarks)}</td>
     </tr>`).join('');
     const first = r.stations[0];
     html += `<tr>
       <td>${r.stations.length + 1}</td><td>${r.traverseType === 0 ? esc(first.pointId) : ''}</td>
-      <td>${r.traverseType === 0 ? esc(first.stationName) + ' (Close)' : (r.traverseType === 1 ? 'END' : 'FINAL')}</td>
+      <td>${r.traverseType === 0 ? esc(first.stationName) : (r.traverseType === 1 ? 'END' : 'FINAL')}</td>
       <td></td><td></td><td></td><td></td>
       <td>${r.dispClosingEasting.toFixed(dec)}</td><td>${r.dispClosingNorthing.toFixed(dec)}</td>
-      <td>${(r.traverseType === 0 && first.hasElevation) ? first.elevation.toFixed(dec) : ''}</td><td></td>
+      <td>${(r.traverseType === 0 && first.hasElevation) ? first.elevation.toFixed(dec) : 'N/A'}</td>
+      <td>${r.traverseType === 0 ? 'Closing' : 'End'}</td>
     </tr>`;
     tbody.innerHTML = html;
   }

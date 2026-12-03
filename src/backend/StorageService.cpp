@@ -279,6 +279,9 @@ nlohmann::json StorageService::projectToJson(const SavedProjectData& p) {
         {"angularConstantA", c.angularConstantA},
         {"minRelativePrecision", c.minRelativePrecision},
         {"coordClosureTol", c.coordClosureTol},
+        {"levelClosureConstM", c.levelClosureConstM},
+        {"hasClosingElevation", c.hasClosingElevation},
+        {"endElevation", c.endElevation},
         {"stations", stns},
         {"formState", {
             {"topRightNote", p.formState.topRightNote},
@@ -353,9 +356,12 @@ bool StorageService::jsonToProject(const nlohmann::json& j, SavedProjectData& ou
     c.endBearingDecimalDeg = flexDouble(j, "endBearingDecimalDeg", 0.0);
 
     c.maxAngularMisclosureSec = flexDouble(j, "maxAngularMisclosureSec", 300.0);
-    c.angularConstantA = flexDouble(j, "angularConstantA", 60.0);
+    c.angularConstantA = flexDouble(j, "angularConstantA", 15.0);
     c.minRelativePrecision = flexDouble(j, "minRelativePrecision", 0.0);
-    c.coordClosureTol = flexDouble(j, "coordClosureTol", 0.01);
+    c.coordClosureTol = flexDouble(j, "coordClosureTol", 0.001);
+    c.levelClosureConstM = flexDouble(j, "levelClosureConstM", 0.005);
+    c.hasClosingElevation = j.value("hasClosingElevation", false);
+    c.endElevation = flexDouble(j, "endElevation", 0.0);
 
     bool anyRowHasBearing = false;
     for (const auto& sObj : j["stations"]) {
@@ -488,6 +494,8 @@ nlohmann::json StorageService::resultToJson(const TraverseResult& r) {
             {"areaTermEN", s.areaTermEN},
             {"areaTermNE", s.areaTermNE},
             {"dmdValue", s.dmdValue},
+            {"latRoundingMismatch", s.latRoundingMismatch},
+            {"depRoundingMismatch", s.depRoundingMismatch},
             {"remarks", s.remarks}
         });
     }
@@ -578,6 +586,21 @@ nlohmann::json StorageService::resultToJson(const TraverseResult& r) {
         {"detectedClockwise", r.detectedClockwise},
         {"hasSelfIntersection", r.hasSelfIntersection},
         {"selfIntersectionInfo", r.selfIntersectionInfo},
+        {"validationStatus", r.validationStatus},
+        {"validationPassed", r.validationPassed},
+        {"hardErrors", r.hardErrors},
+        {"hardErrorFixes", r.hardErrorFixes},
+        {"warnings", r.warnings},
+        {"roundingMismatchLines", r.roundingMismatchLines},
+        {"roundingNote", r.roundingNote},
+        {"levelClosureChecked", r.levelClosureChecked},
+        {"levelClosurePass", r.levelClosurePass},
+        {"levelMisclosure", r.levelMisclosure},
+        {"levelTolerance", r.levelTolerance},
+        {"levelClosureStatus", r.levelClosureStatus},
+        {"missingElevationStations", r.missingElevationStations},
+        {"roundedLinearMisclosure", r.roundedLinearMisclosure},
+        {"roundedRelPrecisionDenom", r.roundedRelPrecisionDenom},
         {"stations", stns},
         {"selfChecks", checks}
     };

@@ -218,19 +218,25 @@ std::string PdfService::buildFormPdfBytes(
             ++rowIdx;
         }
 
-        // Summary box on final page
-        if (rowIdx >= rows.size() && result.isValid && (y - 30.0 >= minContentY)) {
+        // Summary + Rounding Note + Level Check box on final page
+        if (rowIdx >= rows.size() && result.isValid && (y - 46.0 >= minContentY)) {
             y -= 8.0;
             std::string u = UnitConverter::unitSymbol(result.distanceUnit);
             std::ostringstream sss;
             sss << std::fixed << std::setprecision(result.decimalPlaces)
-                << "Perimeter: " << result.totalDistance << " " << u
+                << "Status: " << result.validationStatus
+                << " | Perimeter: " << result.totalDistance << " " << u
                 << " | Ang Err: " << std::setprecision(2) << result.angularMisclosureSec << "\""
                 << " | Lin Err: " << std::setprecision(4) << result.linearMisclosure << " " << u
                 << " | Prec: " << (result.isExactClosure ? "Exact" : ("1:" + std::to_string(static_cast<long long>(std::llround(result.relativePrecisionDenom)))))
                 << " | Area: " << std::setprecision(3) << result.areaSqM << " m2 (" << std::setprecision(5) << result.areaHectares << " ha)";
-            drawRect(margin, y - 20.0, usableW, 20.0, true);
-            drawText(margin + 6.0, y - 13.0, sss.str(), 7.5, true);
+            drawRect(margin, y - 34.0, usableW, 34.0, true);
+            drawText(margin + 6.0, y - 11.0, sss.str(), 6.8, true);
+            std::string noteLine = (result.roundingNote.empty()
+                ? "Adjusted values computed from unrounded data; displayed components may not add exactly due to rounding."
+                : result.roundingNote) +
+                (result.levelClosureStatus.empty() ? "" : ("  |  " + result.levelClosureStatus));
+            drawText(margin + 6.0, y - 24.0, noteLine, 6.4, false);
         }
 
         // Footer placeholder for total pages

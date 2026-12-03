@@ -878,32 +878,71 @@ bool SpreadsheetService::buildTemplateXlsx(std::string& outBytes, std::string& o
 
 bool SpreadsheetService::buildResultsXlsx(const SavedProjectData& project, const TraverseResult& r,
                                            std::string& outBytes, std::string& outErr) {
-    if (!r.isValid) { outErr = "Compute a valid traverse first."; return false; }
+    if (!r.isValid || !r.validationPassed) {
+        outErr = "VALIDATION FAILED: " + (r.hardErrors.empty() ? r.errorMessage : r.hardErrors.front());
+        return false;
+    }
     int p = r.decimalPlaces;
     std::string u = UnitConverter::unitSymbol(r.distanceUnit);
+    auto fmtSignedStr = [](double v, int dec) {
+        std::ostringstream o;
+        if (v >= 0.0) o << "+";
+        o << std::fixed << std::setprecision(dec) << v;
+        return o.str();
+    };
     std::vector<std::vector<std::string>> rows;
     rows.push_back({"Project", project.config.projectName, "Location", project.config.location, "Date", project.config.computationDate});
-    rows.push_back({"Surveyor", project.config.surveyor, "Instrument", project.config.instrument, "Engine", r.engineVersion == EngineVersion::Legacy ? "Legacy" : "Advanced"});
+    rows.push_back({"Surveyor", project.config.surveyor, "Instrument", project.config.instrument, "Status", r.validationStatus});
     rows.push_back({});
-    rows.push_back({"S.N", "Point ID", "Station", "Obs. Angle", "Ang. Corr", "Corr. Angle", "Line", "Fore Bearing", "Back Bearing",
-                    "Distance (" + u + ")", "Lat dN", "Dep dE", "Corr dN", "Corr dE", "Adj dN", "Adj dE", "Easting", "Northing", "Elev", "Remarks"});
+    rows.push_back({
+        "S.N", "Station", "Observed Angle", "Ang. Corr.", "Corrected Angle",
+        "Line", "Fore Bearing", "Distance (" + u + ")",
+        "Lat dN (" + u + ")", "Corr dN", "Adj dN (" + u + ")",
+        "Dep dE (" + u + ")", "Corr dE", "Adj dE (" + u + ")",
+        "Easting (" + u + ")", "Northing (" + u + ")", "Elev (" + u + ")", "Remarks"
+    });
     for (const auto& s : r.stations) {
         rows.push_back({
-            std::to_string(s.index + 1), s.pointId, s.stationName, s.obsAngleDms, s.angleCorrectionText, s.corrAngleDms,
-            s.lineName, s.bearingDms, s.backBearingDms, fmtNumStr(s.distance, p),
-            fmtNumStr(s.deltaNRaw, p), fmtNumStr(s.deltaERaw, p), fmtNumStr(s.corrNRaw, p), fmtNumStr(s.corrERaw, p),
-            fmtNumStr(s.dispAdjDeltaN, p), fmtNumStr(s.dispAdjDeltaE, p),
+            std::to_string(s.index + 1), s.stationName, s.obsAngleDms, s.angleCorrectionText, s.corrAngleDms,
+            s.lineName, s.bearingDms, fmtNumStr(s.distance, p),
+            fmtSignedStr(s.deltaNRaw, p), fmtSignedStr(s.corrNRaw, p), fmtSignedStr(s.dispAdjDeltaN, p),
+            fmtSignedStr(s.deltaERaw, p), fmtSignedStr(s.corrERaw, p), fmtSignedStr(s.dispAdjDeltaE, p),
             fmtNumStr(s.dispEasting, p), fmtNumStr(s.dispNorthing, p),
-            s.hasElevation ? fmtNumStr(s.elevation, p) : "", s.remarks
+            s.hasElevation ? fmtNumStr(s.elevation, p) : "N/A", s.remarks
         });
     }
-    return buildSimpleXlsx("Results", rows, std::vector<double>(20, 14.0), 4, outBytes, outErr);
+    if (!r.stations.empty()) {
+        const auto& first = r.stations.front();
+        bool closed = (r.traverseType == TraverseType::ClosedLoop);
+        std::string closeElev = closed
+            ? (first.hasElevation ? fmtNumStr(first.elevation, p) : "N/A")
+            : "N/A";
+        rows.push_back({
+            std::to_string(r.stations.size() + 1),
+            closed ? first.stationName : (r.traverseType == TraverseType::Link ? "END" : "FINAL"),
+            "", "", "", "", "", "", "", "", "", "", "", "",
+            fmtNumStr(r.dispClosingEasting, p), fmtNumStr(r.dispClosingNorthing, p),
+            closeElev, closed ? "Closing" : "End"
+        });
+    }
+    rows.push_back({});
+    rows.push_back({"Note", r.roundingNote.empty() ? "Adjusted values computed from unrounded data; displayed components may not add exactly due to rounding." : r.roundingNote});
+    rows.push_back({"Level Closure", r.levelClosureStatus});
+    for (const auto& w : r.warnings) {
+        rows.push_back({"Warning", w});
+    }
+    return buildSimpleXlsx("Results", rows, std::vector<double>(18, 14.0), 4, outBytes, outErr);
 }
 
 bool SpreadsheetService::buildFormXlsx(const SavedProjectData& project, const TraverseResult& r,
                                         const std::vector<std::string>& headers,
                                         const std::vector<std::vector<std::string>>& tableRows,
                                         std::string& outBytes, std::string& outErr) {
+    if (!r.isValid || !r.validationPassed) {
+        outErr = "VALIDATION FAILED: " + (r.hardErrors.empty() ? r.errorMessage : r.hardErrors.front());
+        return false;
+    }
+    const size_t colCnt = headers.size();
     std::vector<std::vector<std::string>> rows;
     rows.push_back({project.formState.headerOrg});
     rows.push_back({project.formState.headerSub});
@@ -912,17 +951,28 @@ bool SpreadsheetService::buildFormXlsx(const SavedProjectData& project, const Tr
                     "Date: " + project.config.computationDate, "Surveyor: " + project.config.surveyor});
     rows.push_back({});
     rows.push_back(headers);
-    for (const auto& tr : tableRows) rows.push_back(tr);
+    for (auto tr : tableRows) {
+        tr.resize(colCnt, "");
+        rows.push_back(std::move(tr));
+    }
     rows.push_back({});
     rows.push_back({project.formState.footerLeft, "", "", "", project.formState.footerRight, "",
-                    r.isValid ? ("Area: " + fmtNumStr(r.areaSqM, 3) + " m2") : ""});
-    return buildSimpleXlsx("Form", rows, std::vector<double>(headers.size(), 14.0), 6, outBytes, outErr);
+                    "Area: " + fmtNumStr(r.areaSqM, 3) + " m2 (" + fmtNumStr(r.areaHectares, 5) + " ha)"});
+    rows.push_back({"Note:", r.roundingNote.empty() ? "Adjusted values computed from unrounded data; displayed components may not add exactly due to rounding." : r.roundingNote});
+    if (!r.levelClosureStatus.empty()) rows.push_back({"Level:", r.levelClosureStatus});
+    return buildSimpleXlsx("Form", rows, std::vector<double>(colCnt, 14.0), 6, outBytes, outErr);
 }
 
 std::string SpreadsheetService::buildCsvBytes(const TraverseResult& r) {
-    if (!r.isValid) return "";
+    if (!r.isValid || !r.validationPassed) return "";
     int p = r.decimalPlaces;
     std::string u = UnitConverter::unitSymbol(r.distanceUnit);
+    auto fmtSignedStr = [](double v, int dec) {
+        std::ostringstream o;
+        if (v >= 0.0) o << "+";
+        o << std::fixed << std::setprecision(dec) << v;
+        return o.str();
+    };
     auto csvEsc = [](const std::string& v) -> std::string {
         if (v.find(',') != std::string::npos || v.find('"') != std::string::npos || v.find('\n') != std::string::npos) {
             std::string q = "\"";
@@ -933,20 +983,38 @@ std::string SpreadsheetService::buildCsvBytes(const TraverseResult& r) {
     };
     std::ostringstream oss;
     oss << "\xEF\xBB\xBF"
-        << "S.N,Point ID,Station,Obs Angle,Ang Corr,Corr Angle,Line,Fore Bearing,Back Bearing,Distance (" << u << "),"
-        << "Lat dN,Dep dE,Corr dN,Corr dE,Adj dN,Adj dE,Easting,Northing,Elev,Remarks\n";
+        << "S.N,Station,Observed Angle,Ang. Corr.,Corrected Angle,Line,Fore Bearing,Distance (" << u << "),"
+        << "Lat dN (" << u << "),Corr dN,Adj dN (" << u << "),Dep dE (" << u << "),Corr dE,Adj dE (" << u << "),"
+        << "Easting (" << u << "),Northing (" << u << "),Elev (" << u << "),Remarks\n";
     for (const auto& s : r.stations) {
         std::vector<std::string> cols = {
-            std::to_string(s.index + 1), s.pointId, s.stationName, s.obsAngleDms, s.angleCorrectionText, s.corrAngleDms,
-            s.lineName, s.bearingDms, s.backBearingDms, fmtNumStr(s.distance, p),
-            fmtNumStr(s.deltaNRaw, p), fmtNumStr(s.deltaERaw, p), fmtNumStr(s.corrNRaw, p), fmtNumStr(s.corrERaw, p),
-            fmtNumStr(s.dispAdjDeltaN, p), fmtNumStr(s.dispAdjDeltaE, p),
+            std::to_string(s.index + 1), s.stationName, s.obsAngleDms, s.angleCorrectionText, s.corrAngleDms,
+            s.lineName, s.bearingDms, fmtNumStr(s.distance, p),
+            fmtSignedStr(s.deltaNRaw, p), fmtSignedStr(s.corrNRaw, p), fmtSignedStr(s.dispAdjDeltaN, p),
+            fmtSignedStr(s.deltaERaw, p), fmtSignedStr(s.corrERaw, p), fmtSignedStr(s.dispAdjDeltaE, p),
             fmtNumStr(s.dispEasting, p), fmtNumStr(s.dispNorthing, p),
-            s.hasElevation ? fmtNumStr(s.elevation, p) : "", s.remarks
+            s.hasElevation ? fmtNumStr(s.elevation, p) : "N/A", s.remarks
         };
         for (size_t i = 0; i < cols.size(); ++i) {
             if (i > 0) oss << ',';
             oss << csvEsc(cols[i]);
+        }
+        oss << '\n';
+    }
+    if (!r.stations.empty()) {
+        const auto& first = r.stations.front();
+        bool closed = (r.traverseType == TraverseType::ClosedLoop);
+        std::vector<std::string> closeCols = {
+            std::to_string(r.stations.size() + 1),
+            closed ? first.stationName : (r.traverseType == TraverseType::Link ? "END" : "FINAL"),
+            "", "", "", "", "", "", "", "", "", "", "", "",
+            fmtNumStr(r.dispClosingEasting, p), fmtNumStr(r.dispClosingNorthing, p),
+            closed ? (first.hasElevation ? fmtNumStr(first.elevation, p) : "N/A") : "N/A",
+            closed ? "Closing" : "End"
+        };
+        for (size_t i = 0; i < closeCols.size(); ++i) {
+            if (i > 0) oss << ',';
+            oss << csvEsc(closeCols[i]);
         }
         oss << '\n';
     }

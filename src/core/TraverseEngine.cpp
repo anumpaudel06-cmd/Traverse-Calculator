@@ -44,8 +44,10 @@ TraverseProjectConfig TraverseEngine::createSampleProject() {
     cfg.hasInitElevation = true;
     cfg.initElevation = 256.450;
     cfg.maxAngularMisclosureSec = 300.0;
-    cfg.angularConstantA = 60.0;
-    cfg.minRelativePrecision = 1000.0;
+    cfg.angularConstantA = 15.0;
+    cfg.minRelativePrecision = 0.0;
+    cfg.coordClosureTol = 0.001;
+    cfg.levelClosureConstM = 0.005;
     return cfg;
 }
 
