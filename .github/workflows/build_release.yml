@@ -127,13 +127,22 @@ jobs:
       - name: Install Android NDK 26 & Platform 34
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build cmake
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> $GITHUB_ENV
-          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | head -n 1)
-          echo "Using sdkmanager: $SDKMANAGER"
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+          SYS_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SYS_SDKMANAGER=$(find "$SYS_SDK/cmdline-tools" -name sdkmanager -type f | head -n 1)
+          yes | "$SYS_SDKMANAGER" --sdk_root="$SYS_SDK" --licenses > /dev/null || true
+          "$SYS_SDKMANAGER" --sdk_root="$SYS_SDK" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+
+          # Create isolated SDK root with only android-34 so Qt 6.7 androiddeployqt doesn't pick android-36-ext19
+          ISO_SDK="$HOME/android-sdk-34"
+          mkdir -p "$ISO_SDK/platforms" "$ISO_SDK/build-tools" "$ISO_SDK/ndk"
+          ln -s "$SYS_SDK/platforms/android-34" "$ISO_SDK/platforms/android-34"
+          ln -s "$SYS_SDK/build-tools/34.0.0" "$ISO_SDK/build-tools/34.0.0"
+          ln -s "$SYS_SDK/ndk/26.1.10909125" "$ISO_SDK/ndk/26.1.10909125"
+          ln -s "$SYS_SDK/platform-tools" "$ISO_SDK/platform-tools"
+          ln -s "$SYS_SDK/licenses" "$ISO_SDK/licenses"
+          ln -s "$SYS_SDK/cmdline-tools" "$ISO_SDK/cmdline-tools"
+          echo "ANDROID_HOME=$ISO_SDK" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ISO_SDK" >> $GITHUB_ENV
 
       - name: Install Qt ${{ env.QT_VERSION }} (Host Linux)
         uses: jurplel/install-qt-action@v4
