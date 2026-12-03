@@ -340,18 +340,44 @@ TraverseResult AdvancedEngine::compute(
         return failEarly(2, msg, "Add more stations so station count >= " + std::to_string(minStations) + ".");
     }
 
+    // 1. Validate config parameters (never silently assume invalid tolerances or NaN/Inf)
     if (!std::isfinite(config.initEasting) || !std::isfinite(config.initNorthing)) {
         return failEarly(3, "Initial Easting and Northing must be valid numbers.",
                          "Enter valid finite numbers for Initial Easting and Initial Northing.");
+    }
+    if (config.hasInitElevation && !std::isfinite(config.initElevation)) {
+        return failEarly(3, "Initial Elevation must be a valid number.",
+                         "Enter a valid finite number for Initial Elevation or leave it blank.");
     }
     if (isLink && (!std::isfinite(config.endEasting) || !std::isfinite(config.endNorthing))) {
         return failEarly(3, "Link traverse requires valid known Closing Easting and Closing Northing.",
                          "Enter valid Closing End Easting and Northing.");
     }
+    if (isLink && config.hasClosingElevation && !std::isfinite(config.endElevation)) {
+        return failEarly(3, "Closing Elevation must be a valid number.",
+                         "Enter a valid finite number for Closing Elevation or leave it blank.");
+    }
+    if (!std::isfinite(config.angularConstantA) || config.angularConstantA <= 0.0) {
+        return failEarly(15, "Angular tolerance constant (a) must be greater than 0 arcseconds.",
+                         "Enter a positive angular tolerance constant (e.g. 15).");
+    }
+    if (!std::isfinite(config.minRelativePrecision) || config.minRelativePrecision < 0.0) {
+        return failEarly(15, "Minimum required precision (1:N) must be 0 (advisory) or a positive number.",
+                         "Enter 0 for advisory-only or a positive denominator such as 5000.");
+    }
+    if (!std::isfinite(config.coordClosureTol) || config.coordClosureTol <= 0.0) {
+        return failEarly(15, "Coordinate closure tolerance must be greater than 0 metres.",
+                         "Enter a positive coordinate closure tolerance (e.g. 0.001).");
+    }
+    if (!std::isfinite(config.levelClosureConstM) || config.levelClosureConstM <= 0.0) {
+        return failEarly(15, "Levelling tolerance constant must be greater than 0 m/sqrt(km).",
+                         "Enter a positive levelling tolerance constant (e.g. 0.005).");
+    }
 
     // Validate stations & resolve any per-station known bearings
     std::vector<std::string> stnNames(n);
     std::set<std::string> seenNames;
+    std::set<std::string> seenPointIds;
     std::vector<double> obsAngles(n, 0.0);
     std::vector<double> distances(n, 0.0);
     std::vector<bool> hasKnownBrg(n, false);
@@ -360,6 +386,14 @@ TraverseResult AdvancedEngine::compute(
 
     for (int i = 0; i < n; ++i) {
         const auto& st = stations[i];
+        std::string pid = trimStr(st.pointId);
+        if (!pid.empty()) {
+            std::string pidKey = toLowerStr(pid);
+            if (!seenPointIds.insert(pidKey).second) {
+                return failEarly(6, "Duplicate Point / Station ID detected: '" + pid + "'.",
+                                 "Ensure each station row has a unique Point ID.");
+            }
+        }
         std::string name = trimStr(st.stationName);
         if (name.empty()) {
             return failEarly(3, "Missing station name at row " + std::to_string(i + 1) + ".",
@@ -375,6 +409,10 @@ TraverseResult AdvancedEngine::compute(
         if (!st.hasDistance || !std::isfinite(st.distance) || st.distance <= 0.0) {
             return failEarly(5, "Invalid distance at station '" + name + "': must be > 0 " + unitSym + ".",
                              "Enter a positive distance (> 0) for station '" + name + "'.");
+        }
+        if (st.hasElevation && !std::isfinite(st.elevation)) {
+            return failEarly(3, "Invalid elevation at station '" + name + "': must be a valid number.",
+                             "Enter a finite elevation value or leave it blank.");
         }
         distances[i] = st.distance;
 
@@ -631,6 +669,11 @@ TraverseResult AdvancedEngine::compute(
     out.sumDeltaN = sumDN;
     out.sumAbsDeltaE = sumAbsDE;
     out.sumAbsDeltaN = sumAbsDN;
+
+    if (!std::isfinite(totalDist) || totalDist <= 0.0) {
+        return failEarly(10, "Invalid or zero traverse perimeter: total distance must be greater than 0.",
+                         "Check that all leg distances are positive numbers.");
+    }
 
     double targetEndE = config.initEasting;
     double targetEndN = config.initNorthing;
@@ -1218,11 +1261,11 @@ TraverseResult AdvancedEngine::compute(
     // 16. Level Closure Verification (<= 0.005 * sqrt(km) m; never invent missing elevations)
     {
         std::vector<std::string> missingElev;
-        for (const auto& sr : out.stations) {
-            if (!sr.hasElevation) missingElev.push_back(sr.stationName);
+        for (int i = 0; i < n; ++i) {
+            if (!stations[i].hasElevation) missingElev.push_back(stnNames[i]);
         }
         double totalKm = std::max(1e-9, UnitConverter::convertDistance(totalDist, config.distanceUnit, DistanceUnit::Meters) / 1000.0);
-        double lvlConstM = (config.levelClosureConstM > 0.0) ? config.levelClosureConstM : 0.005;
+        double lvlConstM = config.levelClosureConstM;
         double lvlTolM = lvlConstM * std::sqrt(totalKm);
         double lvlTolUnits = UnitConverter::convertDistance(lvlTolM, DistanceUnit::Meters, config.distanceUnit);
         out.levelTolerance = lvlTolUnits;
@@ -1238,31 +1281,41 @@ TraverseResult AdvancedEngine::compute(
             out.levelClosurePass = false;
             out.levelClosureStatus = "Level closure: NOT CHECKED — missing elevation at station " + missStr;
             out.selfChecks.push_back({
-                "level_closure", "16. Level Closure Verification (0.005*sqrt(km))", CheckStatus::Warning,
+                "level_closure", "16. Level Closure Verification (" + fmtNum(lvlConstM, 3) + "*sqrt(km))", CheckStatus::Warning,
                 "NOT CHECKED (missing: " + missStr + ")",
                 "<= +/- " + fmtNum(lvlTolUnits, 4) + " " + unitSym,
                 "No level observation at " + missStr + "; level closure not checked. Missing cells marked N/A.",
                 "Record field level observation at station " + missStr + " if vertical closure check is required."
             });
+        } else if (isOpen || (isClosed && !config.hasInitElevation) || (isLink && !config.hasClosingElevation)) {
+            out.levelClosureChecked = false;
+            out.levelClosurePass = false;
+            out.levelClosureStatus = isOpen
+                ? "Level closure: NOT CHECKED (Open traverse)"
+                : "Level closure: NOT CHECKED — missing benchmark/closing elevation";
+            out.selfChecks.push_back({
+                "level_closure", "16. Level Closure Verification (" + fmtNum(lvlConstM, 3) + "*sqrt(km))", CheckStatus::Warning,
+                "NOT CHECKED (no benchmark elevation)",
+                "<= +/- " + fmtNum(lvlTolUnits, 4) + " " + unitSym,
+                "All stations have elevations, but no starting/closing benchmark elevation was supplied for closure comparison.",
+                isOpen ? "" : "Enter Initial Elevation (Closed-Loop) or Closing Elevation (Link) to check level closure."
+            });
         } else {
-            double lvlErr = 0.0;
-            if (isClosed && config.hasInitElevation) {
-                lvlErr = out.stations[0].elevation - config.initElevation;
-            } else if (isLink && config.hasClosingElevation) {
-                lvlErr = out.stations.back().elevation - config.endElevation;
-            }
+            double lvlErr = isClosed
+                ? (out.stations[0].elevation - config.initElevation)
+                : (out.stations.back().elevation - config.endElevation);
             out.levelClosureChecked = true;
             out.levelMisclosure = lvlErr;
             out.levelClosurePass = (std::abs(lvlErr) <= lvlTolUnits + 1e-9);
             out.levelClosureStatus = std::string("Level closure: ") + (out.levelClosurePass ? "PASS" : "FAIL") +
                 " (" + fmtSigned(lvlErr, out.decimalPlaces) + " " + unitSym + " vs +/- " + fmtNum(lvlTolUnits, 4) + " " + unitSym + ")";
             out.selfChecks.push_back({
-                "level_closure", "16. Level Closure Verification (0.005*sqrt(km))",
+                "level_closure", "16. Level Closure Verification (" + fmtNum(lvlConstM, 3) + "*sqrt(km))",
                 out.levelClosurePass ? CheckStatus::Pass : CheckStatus::Fail,
                 fmtSigned(lvlErr, out.decimalPlaces) + " " + unitSym,
                 "<= +/- " + fmtNum(lvlTolUnits, 4) + " " + unitSym,
                 out.levelClosurePass ? "All station elevations are present and level closure is within allowable limit."
-                                     : "Level loop closure exceeds allowable 0.005*sqrt(km) tolerance.",
+                                     : "Level loop closure exceeds allowable " + fmtNum(lvlConstM, 3) + "*sqrt(km) tolerance.",
                 out.levelClosurePass ? "" : "Verify benchmark and leveling foresight/backsight bookings."
             });
         }

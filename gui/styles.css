@@ -199,8 +199,85 @@ input:focus, select:focus { outline: 2px solid var(--primary); border-color: tra
 .pill-warn { background: var(--warn-bg); color: var(--warn-fg); }
 .pill-fail { background: var(--fail-bg); color: var(--fail-fg); }
 .pill-info { background: var(--info-bg); color: var(--info-fg); }
+.pill-notchecked { background: var(--thead-bg); color: var(--muted); border: 1px solid var(--border); }
 
 .summary-card { background: var(--success-bg); color: var(--success-fg); }
+.summary-card.summary-warn { background: var(--warn-bg); color: var(--warn-fg); }
+.summary-card.summary-fail { background: var(--fail-bg); color: var(--fail-fg); }
+.summary-card.summary-stale { opacity: 0.72; border-style: dashed; }
+
+/* Beginner field labels, Manual/Auto distinction, DMS boxes & Formula Cards */
+.field-title { display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap; }
+.field-help { font-weight: 400; font-size: 11px; line-height: 1.3; color: var(--muted); }
+.tag-badge {
+  display: inline-block; padding: 1px 5px; border-radius: 4px;
+  font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px;
+}
+.tag-manual { background: var(--info-bg); color: var(--info-fg); }
+.tag-auto { background: var(--thead-bg); color: var(--muted); border: 1px solid var(--border); }
+
+input[readonly], .readonly-field {
+  background: var(--thead-bg) !important; color: var(--text);
+  border-style: dashed !important; cursor: default; font-weight: 600;
+}
+.input-invalid {
+  border: 2px solid #dc2626 !important; background: var(--fail-bg) !important; color: var(--fail-fg) !important;
+}
+
+.auto-strip {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px;
+  margin-bottom: 10px; padding: 8px; border-radius: 6px;
+  background: var(--row-alt); border: 1px solid var(--border);
+}
+.auto-field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.auto-field input { padding: 4px 7px; font-size: 12.5px; }
+
+.guide-box {
+  margin-bottom: 10px; padding: 8px 10px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--row-alt); font-size: 12px;
+}
+.guide-box summary { cursor: pointer; font-weight: 600; color: var(--primary); }
+.guide-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 12px;
+  margin-top: 8px; line-height: 1.4;
+}
+
+.dms-group { display: grid; grid-template-columns: repeat(3, minmax(60px, 1fr)); gap: 8px; }
+.dms-box-lbl { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); font-weight: 600; }
+.dms-inline { display: flex; align-items: center; gap: 3px; justify-content: center; }
+.dms-inline input { width: 50px !important; min-width: 44px !important; text-align: center; padding: 4px 3px !important; }
+.dms-inline span.dms-sep { font-weight: 700; color: var(--muted); font-size: 12px; }
+
+.formula-card { border-left: 4px solid var(--primary); }
+.formula-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.formula-card-head h3 { margin: 0; font-size: 14.5px; color: var(--primary); }
+.formula-box {
+  padding: 8px 10px; border-radius: 6px; background: var(--thead-bg);
+  border: 1px solid var(--border); font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px; font-weight: 700; margin-bottom: 6px;
+}
+.formula-explain { margin: 0 0 8px 0; font-size: 12.5px; line-height: 1.4; }
+.formula-vars-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px;
+  margin-bottom: 8px;
+}
+.formula-var-item {
+  display: flex; flex-direction: column; gap: 3px; padding: 7px 8px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--row-alt);
+}
+.formula-var-item label { font-size: 11.5px; font-weight: 700; color: var(--text); display: flex; justify-content: space-between; gap: 4px; align-items: center; }
+.formula-var-item small { font-size: 11px; color: var(--muted); line-height: 1.25; }
+.formula-compare {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px;
+  padding: 8px; border-radius: 6px; background: var(--row-alt); border: 1px solid var(--border);
+  margin-top: 6px; font-size: 12px;
+}
+.formula-example {
+  margin-top: 8px; padding: 8px 10px; border-radius: 6px;
+  border: 1px dashed var(--border); font-family: ui-monospace, Consolas, monospace;
+  font-size: 11.8px; white-space: pre-wrap; line-height: 1.45;
+}
+.stale-tag { opacity: 0.7; }
 .summary-grid {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 10px;
 }
@@ -273,3 +350,11 @@ input:focus, select:focus { outline: 2px solid var(--primary); border-color: tra
   font-size: 13px; box-shadow: 0 6px 18px rgba(0,0,0,0.3);
 }
 .hidden { display: none !important; }
+
+@media (max-width: 680px) {
+  .form-grid { grid-template-columns: 1fr; }
+  .two-col { grid-template-columns: 1fr; }
+  .formula-vars-grid { grid-template-columns: 1fr; }
+  .appbar { padding: 6px 8px; }
+  .main-content { padding: 8px; }
+}

@@ -50,7 +50,7 @@
     <nav class="tabbar" role="tablist">
       <button class="tab-btn active" data-tab="0">1. Observations</button>
       <button class="tab-btn" data-tab="1">2. Form</button>
-      <button class="tab-btn" data-tab="2">3. 18 Steps</button>
+      <button class="tab-btn" data-tab="2">3. Formulas &amp; 18 Steps</button>
       <button class="tab-btn" data-tab="3">4. Plot &amp; Coords</button>
       <button class="tab-btn" data-tab="4">5. Checks &amp; Tools</button>
     </nav>
@@ -63,25 +63,59 @@
       <!-- TAB 0: OBSERVATIONS -->
       <section class="tab-pane active" id="tab-0">
         <div class="card">
-          <div class="card-header">
-            <h2>Initial Parameters, Conventions &amp; Metadata</h2>
+          <div class="card-header row-between wrap">
+            <div>
+              <h2>Initial Parameters, Conventions &amp; Metadata</h2>
+              <small class="muted">Enter your project setup below. All fields in this card are <span class="tag-badge tag-manual">Manual Input</span> unless marked <span class="tag-badge tag-auto">Auto-Calculated</span>.</small>
+            </div>
           </div>
           <div class="form-grid">
-            <label>Project Name<input id="pProjectName" type="text" /></label>
-            <label>Location<input id="pLocation" type="text" /></label>
-            <label>Date<input id="pDate" type="text" placeholder="YYYY-MM-DD" /></label>
-            <label>Surveyor<input id="pSurveyor" type="text" /></label>
-            <label>Instrument<input id="pInstrument" type="text" placeholder="Total Station" /></label>
-            <label>Computed By<input id="pComputedBy" type="text" /></label>
-            <label>Checked By<input id="pCheckedBy" type="text" /></label>
-            <label>Traverse Type
-              <select id="pTraverseType">
-                <option value="0">Closed-Loop</option>
-                <option value="1">Link Traverse</option>
-                <option value="2">Open Traverse</option>
-              </select>
+            <label>
+              <span class="field-title">Project Name <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pProjectName" type="text" placeholder="e.g. Campus Boundary" />
+              <small class="field-help">Title of this survey job (from project brief). Example: <b>Campus Closed Traverse</b></small>
             </label>
-            <label>Angle Type
+            <label>
+              <span class="field-title">Location <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pLocation" type="text" placeholder="e.g. Bharatpur" />
+              <small class="field-help">Site or city where field measurements were taken (from field book). Example: <b>Bharatpur</b></small>
+            </label>
+            <label>
+              <span class="field-title">Survey Date <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pDate" type="text" placeholder="YYYY-MM-DD" />
+              <small class="field-help">Date of field observation (from field book). Format: YYYY-MM-DD • Example: <b>2026-12-03</b></small>
+            </label>
+            <label>
+              <span class="field-title">Surveyor <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pSurveyor" type="text" placeholder="e.g. A. Sharma" />
+              <small class="field-help">Person who operated the instrument in the field (from field log). Example: <b>A. Sharma</b></small>
+            </label>
+            <label>
+              <span class="field-title">Instrument <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pInstrument" type="text" placeholder="Total Station" />
+              <small class="field-help">Measuring device used (from equipment log). Example: <b>Total Station</b></small>
+            </label>
+            <label>
+              <span class="field-title">Computed By <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pComputedBy" type="text" placeholder="Your name" />
+              <small class="field-help">Person performing these calculations. Example: <b>B. Thapa</b></small>
+            </label>
+            <label>
+              <span class="field-title">Checked By <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pCheckedBy" type="text" placeholder="Reviewer name" />
+              <small class="field-help">Supervisor or peer verifying the sheet. Example: <b>C. Gurung</b></small>
+            </label>
+            <label>
+              <span class="field-title">Traverse Type <span class="tag-badge tag-manual">Manual</span></span>
+              <select id="pTraverseType">
+                <option value="0">Closed-Loop (Returns to start)</option>
+                <option value="1">Link Traverse (Connects 2 known points)</option>
+                <option value="2">Open Traverse (Does not close)</option>
+              </select>
+              <small class="field-help">Shape of your survey path (from field sketch). Example: <b>Closed-Loop</b></small>
+            </label>
+            <label>
+              <span class="field-title">Observed Angle Type <span class="tag-badge tag-manual">Manual</span></span>
               <select id="pAngleType">
                 <option value="0">Interior Angles</option>
                 <option value="1">Exterior Angles</option>
@@ -89,44 +123,58 @@
                 <option value="3">Direct Bearings</option>
                 <option value="4">Direct Azimuths</option>
               </select>
+              <small class="field-help">Type of horizontal angle recorded in your field book. Example: <b>Interior Angles</b></small>
             </label>
-            <label>Angle Format
+            <label>
+              <span class="field-title">Angle Input Format <span class="tag-badge tag-manual">Manual</span></span>
               <select id="pAngleInputMode">
-                <option value="0">DMS (Deg / Min / Sec)</option>
-                <option value="1">Decimal Degrees</option>
+                <option value="0">DMS (Deg / Min / Sec boxes)</option>
+                <option value="1">Decimal Degrees (DD)</option>
               </select>
+              <small class="field-help">How angles/bearings are typed (DMS uses 3 separate ° ′ ″ boxes). Example: <b>DMS</b></small>
             </label>
-            <label>Angular Correction
+            <label>
+              <span class="field-title">Angular Correction Mode <span class="tag-badge tag-manual">Manual</span></span>
               <select id="pAngPrecMode">
                 <option value="0">Decimal-Sec Equal</option>
                 <option value="1">Whole-Sec Remainder</option>
               </select>
+              <small class="field-help">How angular error is shared among stations. Example: <b>Decimal-Sec Equal</b></small>
             </label>
-            <label>Angle Observation
+            <label>
+              <span class="field-title">Angle Observation Direction <span class="tag-badge tag-manual">Manual</span></span>
               <select id="pObsDir">
                 <option value="0">Clockwise (Right)</option>
                 <option value="1">Anticlockwise (Left)</option>
               </select>
+              <small class="field-help">Direction instrument rotated from backsight to foresight (from field notes). Example: <b>Clockwise</b></small>
             </label>
-            <label>Traverse Direction
+            <label>
+              <span class="field-title">Traverse Loop Direction <span class="tag-badge tag-manual">Manual</span></span>
               <select id="pTravDir">
                 <option value="0">Clockwise</option>
                 <option value="1">Anticlockwise</option>
               </select>
+              <small class="field-help">Order stations were visited around the plot (from sketch). Example: <b>Anticlockwise</b></small>
             </label>
-            <label>Adjustment Rule
+            <label>
+              <span class="field-title">Linear Adjustment Rule <span class="tag-badge tag-manual">Manual</span></span>
               <select id="pAdjMethod">
                 <option value="0">Bowditch (Compass)</option>
                 <option value="1">Transit Rule</option>
               </select>
+              <small class="field-help">Formula used to balance coordinate closing error. Example: <b>Bowditch (Compass)</b></small>
             </label>
-            <label>Distance Unit
+            <label>
+              <span class="field-title">Distance &amp; Coord Unit <span class="tag-badge tag-manual">Manual</span></span>
               <select id="pDistUnit">
                 <option value="0">Meters (m)</option>
                 <option value="1">Feet (ft)</option>
               </select>
+              <small class="field-help">Unit used for distances, coordinates, and elevations. Example: <b>Meters (m)</b></small>
             </label>
-            <label>Display Decimals
+            <label>
+              <span class="field-title">Display Decimals <span class="tag-badge tag-manual">Manual</span></span>
               <select id="pDecimals">
                 <option value="3">3 Decimals</option>
                 <option value="4">4 Decimals</option>
@@ -135,17 +183,63 @@
                 <option value="7">7 Decimals</option>
                 <option value="8">8 Decimals</option>
               </select>
+              <small class="field-help">Digits shown in tables (full precision is kept internally). Example: <b>3 Decimals</b></small>
             </label>
-            <label>Initial Easting<input id="pInitE" type="number" step="any" /></label>
-            <label>Initial Northing<input id="pInitN" type="number" step="any" /></label>
-            <label>Initial Elev (Opt.)<input id="pInitZ" type="text" placeholder="Optional" /></label>
-            <label>Ang. Tol. a (a√n)<input id="pAngA" type="number" step="any" /></label>
-            <label>Legacy Max Err (")<input id="pLegacyMax" type="number" step="any" /></label>
-            <label>Min Prec (1:N)<input id="pMinPrec" type="number" step="any" /></label>
-            <label>Coord Tol (m)<input id="pCoordTol" type="number" step="any" /></label>
-            <label>Level Tol (m/√km)<input id="pLevelTol" type="number" step="any" /></label>
-            <label class="link-only hidden">Closing End Easting<input id="pEndE" type="number" step="any" /></label>
-            <label class="link-only hidden">Closing End Northing<input id="pEndN" type="number" step="any" /></label>
+            <label>
+              <span class="field-title">Starting Easting (E₀) <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pInitE" type="number" step="any" placeholder="1000.000" />
+              <small class="field-help">Known East-West coordinate of Station 1 (from control sheet/GPS). Unit: <b>m/ft</b> • Example: <b>1000.000</b></small>
+            </label>
+            <label>
+              <span class="field-title">Starting Northing (N₀) <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pInitN" type="number" step="any" placeholder="1000.000" />
+              <small class="field-help">Known North-South coordinate of Station 1 (from control sheet/GPS). Unit: <b>m/ft</b> • Example: <b>1000.000</b></small>
+            </label>
+            <label>
+              <span class="field-title">Starting Elevation (Z₀, Opt.) <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pInitZ" type="text" placeholder="Optional (e.g. 256.450)" />
+              <small class="field-help">Benchmark height of Station 1 (from benchmark sheet; blank if none). Unit: <b>m/ft</b> • Example: <b>256.450</b></small>
+            </label>
+            <label>
+              <span class="field-title">Angular Tolerance Constant (a) <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pAngA" type="number" step="any" placeholder="15" />
+              <small class="field-help">Constant <b>a</b> in <code>a × √n</code> tolerance (from survey standard). Unit: <b>arcseconds (″)</b> • Example: <b>15</b></small>
+            </label>
+            <label>
+              <span class="field-title">Legacy Max Angular Error (E_max) <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pLegacyMax" type="number" step="any" placeholder="300" />
+              <small class="field-help">Fixed ceiling used in Legacy mode (from survey spec). Unit: <b>arcseconds (″)</b> • Example: <b>300</b></small>
+            </label>
+            <label>
+              <span class="field-title">Minimum Precision (1:N) <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pMinPrec" type="number" step="any" placeholder="0" />
+              <small class="field-help">Minimum 1:N ratio required (<code>0</code> = advisory warn &lt; 1:5000). Unit: <b>ratio N</b> • Example: <b>5000</b></small>
+            </label>
+            <label>
+              <span class="field-title">Coordinate Closure Tolerance <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pCoordTol" type="number" step="any" placeholder="0.001" />
+              <small class="field-help">Max allowed closing coordinate residual after adjustment. Unit: <b>metres (m)</b> • Example: <b>0.001</b></small>
+            </label>
+            <label>
+              <span class="field-title">Levelling Tolerance Constant <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pLevelTol" type="number" step="any" placeholder="0.005" />
+              <small class="field-help">Constant <b>c</b> in <code>c × √K</code> level closure check. Unit: <b>m/√km</b> • Example: <b>0.005</b></small>
+            </label>
+            <label class="link-only hidden">
+              <span class="field-title">Closing End Easting <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pEndE" type="number" step="any" placeholder="1101.000" />
+              <small class="field-help">Known Easting of final link control point. Unit: <b>m/ft</b> • Example: <b>1101.000</b></small>
+            </label>
+            <label class="link-only hidden">
+              <span class="field-title">Closing End Northing <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pEndN" type="number" step="any" placeholder="1100.000" />
+              <small class="field-help">Known Northing of final link control point. Unit: <b>m/ft</b> • Example: <b>1100.000</b></small>
+            </label>
+            <label class="link-only hidden">
+              <span class="field-title">Closing End Elevation (Opt.) <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="pEndZ" type="text" placeholder="Optional" />
+              <small class="field-help">Known benchmark elevation of final link point. Unit: <b>m/ft</b> • Example: <b>258.100</b></small>
+            </label>
           </div>
         </div>
 
@@ -153,15 +247,56 @@
           <div class="card-header row-between wrap">
             <div>
               <h2>Station Observations</h2>
-              <small class="muted">Enter a known <b>Bearing</b> on <b>any station row</b> in the table (DMS like <code>72 15 20</code>, DD like <code>72.255</code>, or <code>N72°15'20"E</code>) — remaining stations are calculated automatically.</small>
+              <small class="muted">Enter field measurements row by row. Every <b>DMS</b> input has three optional boxes (<b>°</b>, <b>′</b>, <b>″</b>) where blank = 0 and Minutes/Seconds must be 0–59. Enter a known <b>Bearing</b> on <b>any station row</b> to compute all other bearings automatically.</small>
             </div>
             <div class="btn-group wrap">
+              <span id="calcStatusPill" class="pill pill-info">Ready</span>
               <label class="inline-check"><input type="checkbox" id="chkLiveCalc" checked /> Live Calc</label>
               <button id="btnAddStation" class="btn">+ Add Station</button>
               <button id="btnLoadMandatory" class="btn">5-Stn Test</button>
-              <button id="btnCompute" class="btn btn-primary">▶ Compute Traverse</button>
+              <button id="btnCompute" class="btn btn-primary">▶ Calculate Traverse</button>
             </div>
           </div>
+
+          <div class="auto-strip" id="obsAutoStrip">
+            <div class="auto-field">
+              <span class="field-title">Stations (n) <span class="tag-badge tag-auto">Auto</span></span>
+              <input id="autoStationCount" type="text" readonly value="0" />
+            </div>
+            <div class="auto-field">
+              <span class="field-title">Observed Angles <span class="tag-badge tag-auto">Auto</span></span>
+              <input id="autoAngleCount" type="text" readonly value="0" />
+            </div>
+            <div class="auto-field">
+              <span class="field-title">Known Bearings <span class="tag-badge tag-auto">Auto</span></span>
+              <input id="autoBearingCount" type="text" readonly value="0" />
+            </div>
+            <div class="auto-field">
+              <span class="field-title">Perimeter (Σd) <span class="tag-badge tag-auto">Auto</span></span>
+              <input id="autoPerimeter" type="text" readonly value="0.000 m" />
+            </div>
+            <div class="auto-field">
+              <span class="field-title">Reference Bearing Stn <span class="tag-badge tag-auto">Auto</span></span>
+              <input id="autoRefStation" type="text" readonly value="—" />
+            </div>
+          </div>
+
+          <details class="guide-box">
+            <summary>Beginner Column Guide (What to enter, where to get it, units &amp; examples)</summary>
+            <div class="guide-grid">
+              <div><b>Point ID</b> <span class="tag-badge tag-manual">Manual</span>: Unique marker/peg ID from field sketch (e.g. <code>P1</code>).</div>
+              <div><b>Station</b> <span class="tag-badge tag-manual">Manual</span>: Unique setup name from field book (e.g. <code>A</code>). Closed loops return to A automatically—do not repeat A at the end.</div>
+              <div><b>Observed Angle (° ′ ″)</b> <span class="tag-badge tag-manual">Manual</span>: Horizontal angle read at this station (from total station/theodolite). Blank °/′/″ boxes become <code>0</code>. Min/Sec: <code>0–59</code>. Example: <code>108° 24′ 15″</code>.</div>
+              <div><b>Known Bearing (° ′ ″)</b> <span class="tag-badge tag-manual">Manual</span>: Optional known Whole-Circle Bearing of the line leaving this station (from compass/control sheet). Enter on at least one row. Example: <code>72° 15′ 20″</code>.</div>
+              <div><b>Calculated Bearing</b> <span class="tag-badge tag-auto">Auto</span>: Read-only Whole-Circle Bearing computed forward &amp; backward from your reference station.</div>
+              <div><b>Distance (m or ft)</b> <span class="tag-badge tag-manual">Manual</span>: Horizontal length to the next station (from EDM/tape). Must be &gt; 0. Example: <code>120.000</code>.</div>
+              <div><b>Elevation (m or ft)</b> <span class="tag-badge tag-manual">Manual</span>: Optional Reduced Level (RL) from levelling notes. Leave blank if unmeasured (level check shows <code>NOT CHECKED</code>). Example: <code>256.450</code>.</div>
+              <div><b>Remarks</b> <span class="tag-badge tag-manual">Manual</span>: Optional field note or benchmark tag (e.g. <code>BM-1</code>).</div>
+            </div>
+          </details>
+
+          <div id="obsInlineErrors" class="banner error hidden" style="margin-bottom:8px; border-radius:6px;"></div>
+
           <div class="table-wrap">
             <table id="obsTable" class="data-table">
               <thead>
@@ -231,8 +366,9 @@
         </div>
       </section>
 
-      <!-- TAB 2: 18 STEPS -->
+      <!-- TAB 2: FORMULAS & 18 STEPS -->
       <section class="tab-pane" id="tab-2">
+        <div id="formulaChecksContainer" class="steps-list" style="margin-bottom:12px;"></div>
         <div id="stepsContainer" class="steps-list"></div>
       </section>
 
@@ -314,20 +450,35 @@
         <div class="two-col">
           <div class="card">
             <h2>Bearing &amp; Angle Converter</h2>
-            <label>Input Bearing / Angle<input id="toolBearingIn" type="text" value="72° 15' 20&quot;" placeholder="e.g. 125 30 45, 125.5125, S 54 29 15 E" /></label>
+            <small class="field-help" style="display:block;margin-bottom:8px;">Enter DMS in the 3 optional boxes (blank becomes 0, Min/Sec 0–59) or type any DD / Quadrant Bearing (e.g. <code>N 72 15 20 E</code>).</small>
+            <div class="dms-group" style="margin-bottom:8px;">
+              <label class="dms-box-lbl">Degrees (°) <span class="tag-badge tag-manual">Manual</span>
+                <input id="toolBrgDeg" type="number" step="1" placeholder="0" value="72" />
+              </label>
+              <label class="dms-box-lbl">Minutes (′) <span class="tag-badge tag-manual">Manual</span>
+                <input id="toolBrgMin" type="number" min="0" max="59" step="1" placeholder="0" value="15" />
+              </label>
+              <label class="dms-box-lbl">Seconds (″) <span class="tag-badge tag-manual">Manual</span>
+                <input id="toolBrgSec" type="number" min="0" max="59.9999" step="any" placeholder="0" value="20" />
+              </label>
+            </div>
+            <label><span class="field-title">Or Text / Decimal / Quadrant Bearing <span class="tag-badge tag-manual">Manual</span></span>
+              <input id="toolBearingIn" type="text" value="72° 15' 20&quot;" placeholder="e.g. 125 30 45, 125.5125, S 54 29 15 E" />
+            </label>
             <div id="toolBearingOut" class="mono-box"></div>
           </div>
           <div class="card">
             <h2>Unit Converter</h2>
+            <small class="field-help" style="display:block;margin-bottom:8px;">Convert distances, areas, or angles between surveying units. Example: <b>100 m = 328.083990 ft</b>.</small>
             <div class="form-grid" style="grid-template-columns: 1fr 2fr;">
-              <label>Value<input id="toolUnitVal" type="number" step="any" value="100" /></label>
-              <label>Conversion
+              <label><span class="field-title">Value <span class="tag-badge tag-manual">Manual</span></span><input id="toolUnitVal" type="number" step="any" value="100" /></label>
+              <label><span class="field-title">Conversion <span class="tag-badge tag-manual">Manual</span></span>
                 <select id="toolUnitMode">
-                  <option value="0">Meters -> Feet / US Survey Ft / km</option>
-                  <option value="1">Feet -> Meters</option>
-                  <option value="2">Sq. Meters -> Hectares / Acres / Sq. Ft</option>
-                  <option value="3">Sq. Feet -> Sq. Meters / Acres / Hectares</option>
-                  <option value="4">Decimal Degrees -> DMS / Radians / Gradians</option>
+                  <option value="0">Meters -&gt; Feet / US Survey Ft / km</option>
+                  <option value="1">Feet -&gt; Meters</option>
+                  <option value="2">Sq. Meters -&gt; Hectares / Acres / Sq. Ft</option>
+                  <option value="3">Sq. Feet -&gt; Sq. Meters / Acres / Hectares</option>
+                  <option value="4">Decimal Degrees -&gt; DMS / Radians / Gradians</option>
                 </select>
               </label>
             </div>

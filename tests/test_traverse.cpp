@@ -99,6 +99,87 @@ int main() {
         CHECK(std::abs(rLeg3.areaSqM - r0.areaSqM) < 1e-4);
     }
 
+    // 2b. Independent Regression Verification of 5-station traverse (A-E, Bowditch, Transit, All-Elev PASS/FAIL, Validation)
+    {
+        TraverseProjectConfig cfg = TraverseEngine::createSampleProject();
+        auto stns = TraverseEngine::createSampleStations();
+        TraverseResult r = TraverseEngine::compute(cfg, stns);
+        CHECK(r.isValid);
+        CHECK(r.stations.size() == 5);
+        CHECK(r.sumObsAnglesDms == "540° 00' 15.00\"");
+        CHECK(r.theoreticalAngleSumDms == "540° 00' 00.00\"");
+        CHECK(std::abs(r.angularMisclosureSec - 15.0) < 1e-6);
+        CHECK(std::abs(r.angularToleranceSec - (15.0 * std::sqrt(5.0))) < 1e-6);
+        CHECK(std::abs(r.totalDistance - 550.895) < 1e-6);
+        CHECK(std::abs(r.linearMisclosure - 0.0419331755) < 1e-6);
+        CHECK(std::abs(r.relativePrecisionDenom - (550.895 / r.linearMisclosure)) < 1e-4);
+        CHECK(std::abs(r.areaSqM - 20822.269137) < 1e-3);
+        CHECK(std::abs(r.areaSqM - r.dmdAreaSqM) < 1e-4);
+        CHECK(std::abs(r.dispClosingEasting - 1000.0) < 1e-6);
+        CHECK(std::abs(r.dispClosingNorthing - 1000.0) < 1e-6);
+        CHECK(!r.levelClosureChecked); // Station C has no elevation
+
+        // Fill Station C elevation -> Level closure PASS (0.000 m <= 0.0037 m)
+        auto stnsElevOk = stns;
+        stnsElevOk[2].hasElevation = true;
+        stnsElevOk[2].elevation = 256.800;
+        TraverseResult rLvlPass = TraverseEngine::compute(cfg, stnsElevOk);
+        CHECK(rLvlPass.isValid);
+        CHECK(rLvlPass.levelClosureChecked);
+        CHECK(rLvlPass.levelClosurePass);
+        CHECK(rLvlPass.validationStatus == "PASS WITH WARNINGS"); // rounding mismatch warning still present
+
+        // Station A elevation differs from Start Elevation by 0.050 m -> Level closure FAIL
+        stnsElevOk[0].elevation = 256.500;
+        TraverseResult rLvlFail = TraverseEngine::compute(cfg, stnsElevOk);
+        CHECK(rLvlFail.isValid);
+        CHECK(rLvlFail.levelClosureChecked);
+        CHECK(!rLvlFail.levelClosurePass);
+        CHECK(!rLvlFail.validationPassed);
+
+        // Transit rule on 5-station traverse
+        auto cfgTransit = cfg;
+        cfgTransit.adjustmentMethod = AdjustmentMethod::Transit;
+        TraverseResult rTr = TraverseEngine::compute(cfgTransit, stns);
+        CHECK(rTr.isValid);
+        CHECK(rTr.validationPassed);
+        CHECK(std::abs(rTr.dispClosingEasting - 1000.0) < 1e-6);
+        CHECK(std::abs(rTr.dispClosingNorthing - 1000.0) < 1e-6);
+
+        // Duplicate Point ID detection
+        auto stnsDupId = stns;
+        stnsDupId[1].pointId = "P1";
+        TraverseResult rDupId = TraverseEngine::compute(cfg, stnsDupId);
+        CHECK(!rDupId.isValid);
+        CHECK(!rDupId.hardErrors.empty());
+
+        // Invalid DMS minutes >= 60
+        auto stnsBadMin = stns;
+        stnsBadMin[0].angleMin = 60;
+        TraverseResult rBadMin = TraverseEngine::compute(cfg, stnsBadMin);
+        CHECK(!rBadMin.isValid);
+
+        // Invalid DMS seconds >= 60
+        auto stnsBadSec = stns;
+        stnsBadSec[0].angleSec = 60.0;
+        TraverseResult rBadSec = TraverseEngine::compute(cfg, stnsBadSec);
+        CHECK(!rBadSec.isValid);
+
+        // Zero distance / zero perimeter guard
+        auto stnsZeroDist = stns;
+        stnsZeroDist[2].distance = 0.0;
+        TraverseResult rZeroD = TraverseEngine::compute(cfg, stnsZeroDist);
+        CHECK(!rZeroD.isValid);
+
+        // Legacy angular check FAIL populates hardErrors
+        auto cfgLegFail = cfg;
+        cfgLegFail.engineVersion = EngineVersion::Legacy;
+        cfgLegFail.maxAngularMisclosureSec = 5.0; // actual is 15"
+        TraverseResult rLegFail = TraverseEngine::compute(cfgLegFail, stns);
+        CHECK(!rLegFail.isValid);
+        CHECK(!rLegFail.hardErrors.empty());
+    }
+
     // 3. Link & Open traverses + Direct Bearing + Feet
     {
         TraverseProjectConfig cfg;

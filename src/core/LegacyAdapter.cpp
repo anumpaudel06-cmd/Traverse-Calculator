@@ -4,9 +4,11 @@
 #include "../../native/traverse_core.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <iomanip>
+#include <set>
 #include <sstream>
 
 namespace traverse {
@@ -80,38 +82,107 @@ TraverseResult LegacyAdapter::compute(
     out.distanceUnit = DistanceUnit::Meters;
     out.decimalPlaces = std::clamp(config.decimalPlaces, 3, 6);
 
-    if (config.traverseType != TraverseType::ClosedLoop) {
+    auto failLegacy = [&](int32_t code, const std::string& id, const std::string& title,
+                          const std::string& meas, const std::string& expected,
+                          const std::string& msg, const std::string& fix) -> TraverseResult {
         out.isValid = false;
-        out.errorCode = ERR_INVALID_ANGLE_CONVENTION;
-        out.errorMessage = "Legacy / Classic mode supports Closed-Loop traverses only. Switch to Advanced Version for Link or Open traverses.";
-        out.selfChecks.push_back({"legacy_type", "Traverse Type (Legacy Mode)", CheckStatus::Fail,
-                                  config.traverseType == TraverseType::Link ? "Link" : "Open",
-                                  "Closed-Loop", out.errorMessage,
-                                  "Switch to Advanced Version or select Closed-Loop."});
+        out.validationPassed = false;
+        out.validationStatus = "FAIL";
+        out.errorCode = code;
+        out.errorMessage = msg;
+        out.hardErrors.push_back(msg);
+        if (!fix.empty()) out.hardErrorFixes.push_back(fix);
+        out.selfChecks.push_back({id, title, CheckStatus::Fail, meas, expected, msg, fix});
         return out;
+    };
+
+    if (config.traverseType != TraverseType::ClosedLoop) {
+        return failLegacy(
+            ERR_INVALID_ANGLE_CONVENTION, "legacy_type", "Traverse Type (Legacy Mode)",
+            config.traverseType == TraverseType::Link ? "Link" : "Open",
+            "Closed-Loop",
+            "Legacy / Classic mode supports Closed-Loop traverses only. Switch to Advanced Version for Link or Open traverses.",
+            "Switch to Advanced Version or select Closed-Loop."
+        );
     }
 
     if (config.angleType != AngleType::Interior &&
         config.angleType != AngleType::Exterior &&
         config.angleType != AngleType::Deflection) {
-        out.isValid = false;
-        out.errorCode = ERR_INVALID_ANGLE_CONVENTION;
-        out.errorMessage = "Legacy / Classic mode supports Interior, Exterior, and Deflection angles only. Switch to Advanced Version for Direct Bearings/Azimuths.";
-        out.selfChecks.push_back({"legacy_angle_type", "Angle Type (Legacy Mode)", CheckStatus::Fail,
-                                  "Bearing/Azimuth", "Interior/Exterior/Deflection", out.errorMessage,
-                                  "Switch to Advanced Version or change Angle Type."});
-        return out;
+        return failLegacy(
+            ERR_INVALID_ANGLE_CONVENTION, "legacy_angle_type", "Angle Type (Legacy Mode)",
+            "Bearing/Azimuth", "Interior/Exterior/Deflection",
+            "Legacy / Classic mode supports Interior, Exterior, and Deflection angles only. Switch to Advanced Version for Direct Bearings/Azimuths.",
+            "Switch to Advanced Version or change Angle Type."
+        );
     }
 
     const int n = static_cast<int>(stations.size());
     if (n < 3) {
-        out.isValid = false;
-        out.errorCode = ERR_INSUFFICIENT_STATIONS;
-        out.errorMessage = "A closed traverse requires at least 3 stations.";
-        out.selfChecks.push_back({"input_check", "Input Validation", CheckStatus::Fail,
-                                  std::to_string(n) + " stations", ">= 3 stations",
-                                  out.errorMessage, "Add at least 3 stations."});
-        return out;
+        return failLegacy(
+            ERR_INSUFFICIENT_STATIONS, "input_check", "Input Validation",
+            std::to_string(n) + " stations", ">= 3 stations",
+            "A closed traverse requires at least 3 stations.",
+            "Add at least 3 stations."
+        );
+    }
+
+    if (!std::isfinite(config.maxAngularMisclosureSec) || config.maxAngularMisclosureSec <= 0.0) {
+        return failLegacy(
+            ERR_INVALID_PRECISION, "legacy_ang_tol", "Legacy Maximum Angular Error",
+            "Invalid", "> 0 arcseconds",
+            "Legacy maximum angular error must be greater than 0 arcseconds.",
+            "Enter a positive maximum angular error (e.g. 300)."
+        );
+    }
+    if (!std::isfinite(config.coordClosureTol) || config.coordClosureTol <= 0.0) {
+        return failLegacy(
+            ERR_INVALID_PRECISION, "coord_tol", "Coordinate Closure Tolerance",
+            "Invalid", "> 0 m",
+            "Coordinate closure tolerance must be greater than 0 metres.",
+            "Enter a positive tolerance (e.g. 0.001)."
+        );
+    }
+    if (!std::isfinite(config.levelClosureConstM) || config.levelClosureConstM <= 0.0) {
+        return failLegacy(
+            ERR_INVALID_PRECISION, "level_tol", "Levelling Tolerance Constant",
+            "Invalid", "> 0 m/sqrt(km)",
+            "Levelling tolerance constant must be greater than 0 m/sqrt(km).",
+            "Enter a positive constant (e.g. 0.005)."
+        );
+    }
+
+    // Check duplicate non-empty Point IDs and validate DMS ranges early
+    {
+        std::set<std::string> seenIds;
+        for (int i = 0; i < n; ++i) {
+            std::string pid = stations[i].pointId;
+            while (!pid.empty() && std::isspace(static_cast<unsigned char>(pid.front()))) pid.erase(pid.begin());
+            while (!pid.empty() && std::isspace(static_cast<unsigned char>(pid.back()))) pid.pop_back();
+            if (!pid.empty()) {
+                std::string low = pid;
+                for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (!seenIds.insert(low).second) {
+                    return failLegacy(
+                        ERR_DUPLICATE_STATION, "dup_id", "Duplicate Point / Station ID",
+                        pid, "Unique IDs",
+                        "Duplicate Point / Station ID detected: '" + pid + "'.",
+                        "Ensure each station row has a unique Point ID."
+                    );
+                }
+            }
+            if (config.angleInputMode == AngleInputMode::DMS) {
+                if (stations[i].angleMin < 0 || stations[i].angleMin >= 60 ||
+                    !std::isfinite(stations[i].angleSec) || stations[i].angleSec < 0.0 || stations[i].angleSec >= 60.0) {
+                    return failLegacy(
+                        ERR_INVALID_DMS, "dms_valid", "DMS Validation",
+                        "Out of range", "Min 0-59, Sec 0-<60",
+                        "Invalid DMS minutes/seconds at station '" + stations[i].stationName + "' (Minutes 0-59, Seconds 0-<60).",
+                        "Correct minutes (0-59) and seconds (0-59.99)."
+                    );
+                }
+            }
+        }
     }
 
     // Find reference bearing from ANY station in the table (fallback to config.initBearing)
@@ -122,10 +193,12 @@ TraverseResult LegacyAdapter::compute(
             bool okB = false;
             double b = resolveStationBearingDeg(stations[i], config.angleInputMode, okB);
             if (!okB) {
-                out.isValid = false;
-                out.errorCode = ERR_INVALID_DMS;
-                out.errorMessage = "Invalid bearing entered at station '" + stations[i].stationName + "'.";
-                return out;
+                return failLegacy(
+                    ERR_INVALID_DMS, "brg_valid", "Bearing Validation",
+                    "Invalid bearing", "Valid DMS/DD/QB",
+                    "Invalid bearing entered at station '" + stations[i].stationName + "'.",
+                    "Check bearing degrees (0-359), minutes (0-59), and seconds (0-59.99)."
+                );
             }
             refIdx = i;
             refBearingDeg = b;
@@ -143,10 +216,12 @@ TraverseResult LegacyAdapter::compute(
     }
 
     if (refIdx < 0) {
-        out.isValid = false;
-        out.errorCode = ERR_MISSING_REQUIRED_FIELD;
-        out.errorMessage = "Enter a known Bearing in the station table for at least one station.";
-        return out;
+        return failLegacy(
+            ERR_MISSING_REQUIRED_FIELD, "brg_ref", "Reference Bearing Check",
+            "No bearing supplied", ">= 1 station bearing",
+            "Enter a known Bearing in the station table for at least one station.",
+            "Enter a known bearing on any station row in the table."
+        );
     }
 
     out.referenceBearingIndex = refIdx;
@@ -244,6 +319,10 @@ TraverseResult LegacyAdapter::compute(
     out.isValid = (rc == ERR_NONE && nativeSum.is_valid == 1);
 
     if (!out.isValid) {
+        out.validationPassed = false;
+        out.validationStatus = "FAIL";
+        out.hardErrors.push_back(out.errorMessage);
+        out.hardErrorFixes.push_back("Review the error message and input values, or switch to Advanced Version for full diagnostics.");
         out.selfChecks.push_back({
             "legacy_validation", "Legacy Engine Validation", CheckStatus::Fail,
             "Error " + std::to_string(out.errorCode), "Valid closed traverse",
@@ -381,7 +460,7 @@ TraverseResult LegacyAdapter::compute(
     std::vector<std::string> missingElev;
     for (int i = 0; i < n; ++i) {
         auto& sr = out.stations[i];
-        if (!sr.hasElevation) missingElev.push_back(sr.stationName);
+        if (!stations[i].hasElevation) missingElev.push_back(sr.stationName);
         if (std::abs((roundDec(sr.deltaNRaw) + roundDec(sr.corrNRaw)) - sr.dispAdjDeltaN) > unitTol) {
             sr.latRoundingMismatch = true;
             out.roundingMismatchLines.push_back(sr.lineName + " (Lat dN)");
@@ -469,18 +548,28 @@ TraverseResult LegacyAdapter::compute(
             "NOT CHECKED (missing: " + missStr + ")", "<= +/- " + fmtNum(lvlTolM, 4) + " m",
             "No level observation at " + missStr + "; level closure not checked.", ""
         });
+    } else if (!config.hasInitElevation) {
+        out.levelClosureChecked = false;
+        out.levelClosurePass = false;
+        out.levelClosureStatus = "Level closure: NOT CHECKED — Initial Elevation benchmark not provided";
+        out.selfChecks.push_back({
+            "level_closure", "Level Closure Verification (" + fmtNum(lvlConstM, 3) + "*sqrt(km))", CheckStatus::Warning,
+            "NOT CHECKED (no benchmark elevation)", "<= +/- " + fmtNum(lvlTolM, 4) + " m",
+            "All stations have elevations, but Initial Elevation was not supplied for loop closure comparison.",
+            "Enter Initial Elevation (Opt.) to enable level closure checking."
+        });
     } else {
-        double lvlErr = config.hasInitElevation ? (out.stations[0].elevation - config.initElevation) : 0.0;
+        double lvlErr = out.stations[0].elevation - config.initElevation;
         out.levelClosureChecked = true;
         out.levelMisclosure = lvlErr;
         out.levelClosurePass = (std::abs(lvlErr) <= lvlTolM + 1e-9);
         out.levelClosureStatus = std::string("Level closure: ") + (out.levelClosurePass ? "PASS" : "FAIL") +
             " (" + fmtSigned(lvlErr, out.decimalPlaces) + " m vs +/- " + fmtNum(lvlTolM, 4) + " m)";
         out.selfChecks.push_back({
-            "level_closure", "Level Closure Verification (0.005*sqrt(km))",
+            "level_closure", "Level Closure Verification (" + fmtNum(lvlConstM, 3) + "*sqrt(km))",
             out.levelClosurePass ? CheckStatus::Pass : CheckStatus::Fail,
             fmtSigned(lvlErr, out.decimalPlaces) + " m", "<= +/- " + fmtNum(lvlTolM, 4) + " m",
-            out.levelClosurePass ? "Level closure within 0.005*sqrt(km) limit." : "Level closure exceeds 0.005*sqrt(km) limit.", ""
+            out.levelClosurePass ? "Level closure within " + fmtNum(lvlConstM, 3) + "*sqrt(km) limit." : "Level closure exceeds " + fmtNum(lvlConstM, 3) + "*sqrt(km) limit.", ""
         });
     }
 
