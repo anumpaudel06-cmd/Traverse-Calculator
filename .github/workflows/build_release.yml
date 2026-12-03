@@ -9,59 +9,39 @@ on:
 permissions:
   contents: write
 
-env:
-  QT_VERSION: '6.7.3'
-
 jobs:
   build-linux-appimage:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux dependencies
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Build Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build cmake libgl1-mesa-dev libcups2-dev libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 desktop-file-utils file xvfb
+          sudo apt-get install -y cmake ninja-build g++ libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils libatspi2.0-0 libuuid1 libsecret-1-0
 
-      - name: Install Qt ${{ env.QT_VERSION }} (Linux)
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: linux
-          target: desktop
-          arch: linux_gcc_64
-
-      - name: Configure, Build & Run Automated Tests
+      - name: Build & Test C++17 Backend
         run: |
-          cmake -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-linux -j$(nproc)
-          xvfb-run -a ctest --test-dir build-linux --output-on-failure
+          cmake -B build-cpp -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-cpp --parallel
+          ctest --test-dir build-cpp --output-on-failure
+          mkdir -p desktop/bin/linux
+          cp build-cpp/traverse_backend desktop/bin/linux/traverse_backend
+          chmod +x desktop/bin/linux/traverse_backend
 
-      - name: Package AppImage
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: '1'
+      - name: Run Node.js RPC Tests & Package Linux AppImage
         run: |
-          export QMAKE=$(which qmake6 || which qmake)
-          echo "Using QMAKE=$QMAKE"
-          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/scalable/apps
-          cp build-linux/traverse_calculator AppDir/usr/bin/traverse_calculator
-          cp packaging/linux/traverse-calculator.desktop AppDir/usr/share/applications/
-          cp packaging/linux/traverse-calculator.svg AppDir/usr/share/icons/hicolor/scalable/apps/
-
-          curl -sL https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage -o linuxdeploy-x86_64.AppImage
-          curl -sL https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage -o linuxdeploy-plugin-qt-x86_64.AppImage
-          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
-
-          ./linuxdeploy-x86_64.AppImage \
-            --appdir AppDir \
-            -d packaging/linux/traverse-calculator.desktop \
-            -i packaging/linux/traverse-calculator.svg \
-            --plugin qt \
-            --output appimage
-
-          FOUND_AI=$(ls -1 *.AppImage | grep -v linuxdeploy | head -n 1)
-          mv "$FOUND_AI" TraverseCalculator-v3-x86_64.AppImage
-          ls -lh TraverseCalculator-v3-x86_64.AppImage
+          cd desktop
+          npm install
+          npm run test:rpc
+          npm run build:linux
+          FOUND=$(ls -1 dist/*.AppImage | head -n 1)
+          mv "$FOUND" ../TraverseCalculator-v3-x86_64.AppImage
+          ls -lh ../TraverseCalculator-v3-x86_64.AppImage
 
       - uses: actions/upload-artifact@v4
         with:
@@ -73,54 +53,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
       - uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Install Qt ${{ env.QT_VERSION }} (Windows)
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: windows
-          target: desktop
-          arch: win64_msvc2019_64
-
-      - name: Configure, Build & Run Automated Tests
+      - name: Build & Test Static C++17 Backend
         run: |
-          cmake -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-win --parallel
-          ctest --test-dir build-win --output-on-failure
+          cmake -B build-cpp -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build build-cpp --parallel
+          ctest --test-dir build-cpp --output-on-failure
+          New-Item -ItemType Directory -Force -Path desktop/bin/win | Out-Null
+          Copy-Item build-cpp/traverse_backend.exe desktop/bin/win/traverse_backend.exe
 
-      - name: Deploy Qt Runtime & Package Windows EXE
+      - name: Run Node.js RPC Tests & Package Windows EXE
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist_win | Out-Null
-          Copy-Item build-win/traverse_calculator.exe dist_win/traverse_calculator.exe
-          windeployqt --release --no-translations dist_win/traverse_calculator.exe
-          # Bundle MSVC C++ runtime DLLs so EXE runs on PCs without VC++ Redistributable installed
-          if ($env:VCToolsRedistDir) {
-            $crtDirs = Get-ChildItem -Path "$($env:VCToolsRedistDir)\x64" -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue
-            foreach ($d in $crtDirs) {
-              Copy-Item "$($d.FullName)\*.dll" dist_win/ -Force -ErrorAction SilentlyContinue
-            }
-          }
-          Get-ChildItem dist_win
-          Compress-Archive -Path "dist_win/*" -DestinationPath "TraverseCalculator-v3-Windows-x64-Portable.zip" -Force
-          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
-          if (!(Test-Path $makensis)) {
-            choco install nsis -y
-          }
-          if (Test-Path $makensis) {
-            & $makensis packaging/windows/installer.nsi
-          } else {
-            makensis packaging/windows/installer.nsi
-          }
-          Get-ChildItem TraverseCalculator-v3-Windows*
+          cd desktop
+          npm install
+          npm run test:rpc
+          npm run build:win
+          Get-ChildItem dist
+          Copy-Item "dist/*Setup*.exe" "../TraverseCalculator-v3-Windows-x64-Setup.exe" -Force
+          Copy-Item "dist/*Portable*.exe" "../TraverseCalculator-v3-Windows-x64-Portable.exe" -Force
+          Get-ChildItem ../TraverseCalculator-v3-Windows*
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe
           path: |
             TraverseCalculator-v3-Windows-x64-Setup.exe
-            TraverseCalculator-v3-Windows-x64-Portable.zip
+            TraverseCalculator-v3-Windows-x64-Portable.exe
 
   build-android-apk:
     runs-on: ubuntu-24.04
@@ -132,70 +96,24 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install Android NDK 26 & Platform 34
+      - name: Install Android NDK 26, CMake 3.22.1 & Platform 34
         run: |
-          sudo apt-get update && sudo apt-get install -y ninja-build cmake
           SYS_SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SYS_SDKMANAGER=$(find "$SYS_SDK/cmdline-tools" -name sdkmanager -type f | head -n 1)
           yes | "$SYS_SDKMANAGER" --sdk_root="$SYS_SDK" --licenses > /dev/null || true
-          "$SYS_SDKMANAGER" --sdk_root="$SYS_SDK" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125"
+          "$SYS_SDKMANAGER" --sdk_root="$SYS_SDK" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+          echo "ANDROID_HOME=$SYS_SDK" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$SYS_SDK" >> $GITHUB_ENV
 
-          # Create isolated SDK root with only android-34 so Qt 6.7 androiddeployqt doesn't pick android-36-ext19
-          ISO_SDK="$HOME/android-sdk-34"
-          mkdir -p "$ISO_SDK/platforms" "$ISO_SDK/build-tools" "$ISO_SDK/ndk"
-          ln -s "$SYS_SDK/platforms/android-34" "$ISO_SDK/platforms/android-34"
-          ln -s "$SYS_SDK/build-tools/34.0.0" "$ISO_SDK/build-tools/34.0.0"
-          ln -s "$SYS_SDK/ndk/26.1.10909125" "$ISO_SDK/ndk/26.1.10909125"
-          ln -s "$SYS_SDK/platform-tools" "$ISO_SDK/platform-tools"
-          ln -s "$SYS_SDK/licenses" "$ISO_SDK/licenses"
-          ln -s "$SYS_SDK/cmdline-tools" "$ISO_SDK/cmdline-tools"
-          echo "ANDROID_HOME=$ISO_SDK" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$ISO_SDK" >> $GITHUB_ENV
-
-      - name: Install Qt ${{ env.QT_VERSION }} (Host Linux)
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: linux
-          target: desktop
-          arch: linux_gcc_64
-
-      - name: Install Qt ${{ env.QT_VERSION }} (Android armeabi-v7a)
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: linux
-          target: android
-          arch: android_armv7
-
-      - name: Install Qt ${{ env.QT_VERSION }} (Android arm64_v8a)
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: linux
-          target: android
-          arch: android_arm64_v8a
-
-      - name: Configure & Build Android APK (Multi-ABI)
-        env:
-          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
+      - name: Build Multi-ABI Android APK (Gradle + NDK CMake)
         run: |
-          echo "QT_ROOT_DIR=$QT_ROOT_DIR QT_HOST_PATH=$QT_HOST_PATH"
-          ls -la "$(dirname "$QT_ROOT_DIR")"
-          "$QT_ROOT_DIR/bin/qt-cmake" \
-            -S . -B build-android -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DQT_HOST_PATH="$QT_HOST_PATH" \
-            -DANDROID_SDK_ROOT="${ANDROID_HOME}" \
-            -DANDROID_NDK_ROOT="${ANDROID_NDK_ROOT}" \
-            -DQT_ANDROID_BUILD_ALL_ABIS=TRUE \
-            -DBUILD_TESTS=OFF
-          cmake --build build-android --parallel
-          cmake --build build-android --target apk
+          cd android_app
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
 
       - name: Zipalign, Sign & Verify APK
         run: |
-          APK_RAW=$(find build-android -name "*.apk" | sort | head -n 1)
+          APK_RAW=$(find android_app/app/build/outputs/apk -name "*.apk" | head -n 1)
           echo "Found APK: $APK_RAW"
           test -f "$APK_RAW"
           BUILD_TOOLS="${ANDROID_HOME}/build-tools/34.0.0"
@@ -212,7 +130,7 @@ jobs:
             --out TraverseCalculator-v3-Android.apk \
             aligned.apk
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs TraverseCalculator-v3-Android.apk
-          "$BUILD_TOOLS/aapt2" dump badging TraverseCalculator-v3-Android.apk | grep -E "package:|native-code:|sdkVersion|launchable-activity"
+          "$BUILD_TOOLS/aapt2" dump badging TraverseCalculator-v3-Android.apk | grep -E "package:|native-code:|sdkVersion|targetSdkVersion|launchable-activity"
           ls -lh TraverseCalculator-v3-Android.apk
 
       - uses: actions/upload-artifact@v4
@@ -236,15 +154,15 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## Traverse Calculator v3 (C++17 + Qt 6)
-            Cross-platform offline-first surveying traverse computation software.
+            ## Traverse Calculator v3 (Node.js GUI + C++17 Backend)
+            Simple, offline-first cross-platform surveying traverse computation software.
 
             ### Downloads
-            - **Android**: `TraverseCalculator-v3-Android.apk`
-            - **Windows (x64)**: `TraverseCalculator-v3-Windows-x64-Setup.exe` (installer) or `TraverseCalculator-v3-Windows-x64-Portable.zip`
+            - **Android**: `TraverseCalculator-v3-Android.apk` (Multi-ABI: `arm64-v8a` + `armeabi-v7a`, signed & verified)
+            - **Windows (x64)**: `TraverseCalculator-v3-Windows-x64-Setup.exe` (installer) or `TraverseCalculator-v3-Windows-x64-Portable.exe` (standalone portable)
             - **Linux (x86_64)**: `TraverseCalculator-v3-x86_64.AppImage` (`chmod +x TraverseCalculator-v3-x86_64.AppImage && ./TraverseCalculator-v3-x86_64.AppImage`)
           files: |
             release_assets/linux-appimage/TraverseCalculator-v3-x86_64.AppImage
             release_assets/windows-exe/TraverseCalculator-v3-Windows-x64-Setup.exe
-            release_assets/windows-exe/TraverseCalculator-v3-Windows-x64-Portable.zip
+            release_assets/windows-exe/TraverseCalculator-v3-Windows-x64-Portable.exe
             release_assets/android-apk/TraverseCalculator-v3-Android.apk

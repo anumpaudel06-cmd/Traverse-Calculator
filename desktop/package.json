@@ -1,0 +1,61 @@
+{
+  "name": "traverse-calculator",
+  "version": "3.0.0",
+  "description": "Cross-Platform Surveying Traverse Computation App (Node.js GUI + C++17 Backend)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test:rpc": "node test_rpc.js",
+    "build:linux": "electron-builder --linux AppImage",
+    "build:win": "electron-builder --win nsis portable"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.traversecalculator.app",
+    "productName": "Traverse Calculator",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json",
+      {
+        "from": "../gui",
+        "to": "gui"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "bin/${os}",
+        "to": "bin",
+        "filter": ["**/*"]
+      }
+    ],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] },
+        { "target": "portable", "arch": ["x64"] }
+      ],
+      "icon": "../resources/icons/app_icon.png",
+      "artifactName": "TraverseCalculator-v3-Windows-x64-${ext}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "TraverseCalculator-v3-Windows-x64-Setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "TraverseCalculator-v3-Windows-x64-Portable.${ext}"
+    },
+    "linux": {
+      "target": ["AppImage"],
+      "category": "Science",
+      "icon": "../resources/icons/app_icon.png",
+      "artifactName": "TraverseCalculator-v3-x86_64.${ext}"
+    }
+  }
+}

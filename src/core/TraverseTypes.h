@@ -65,6 +65,8 @@ enum class CheckStatus {
 struct StationInput {
     std::string pointId;
     std::string stationName;
+
+    // Horizontal / Observed angle
     bool hasAngle = true;
     int angleDeg = 0;
     int angleMin = 0;
@@ -72,6 +74,16 @@ struct StationInput {
     int deflectionDir = 1; // +1 Right, -1 Left
     double angleDecimalDeg = 0.0;
     std::string rawAngleText;
+
+    // Known Bearing for this line/station (can be supplied on ANY station row!)
+    bool hasBearing = false;
+    int bearingDeg = 0;
+    int bearingMin = 0;
+    double bearingSec = 0.0;
+    double bearingDecimalDeg = 0.0;
+    std::string rawBearingText;
+
+    // Distance & Elevation
     bool hasDistance = true;
     double distance = 0.0;
     bool hasElevation = false;
@@ -100,12 +112,13 @@ struct TraverseProjectConfig {
     DistanceUnit distanceUnit = DistanceUnit::Meters;
     int decimalPlaces = 3;
 
-    // Initial station / line parameters
-    bool hasInitBearing = true;
+    // Legacy fallback initial bearing (used only if no station row specifies a bearing)
+    bool hasInitBearing = false;
     int initBearingDeg = 0;
     int initBearingMin = 0;
     double initBearingSec = 0.0;
     double initBearingDecimalDeg = 0.0;
+
     double initEasting = 1000.0;
     double initNorthing = 1000.0;
     bool hasInitElevation = false;
@@ -122,10 +135,10 @@ struct TraverseProjectConfig {
     double endBearingDecimalDeg = 0.0;
 
     // Tolerance & precision settings
-    double maxAngularMisclosureSec = 300.0; // Used by Legacy mode
-    double angularConstantA = 60.0;         // Advanced tolerance = a * sqrt(n) arcsec
+    double maxAngularMisclosureSec = 300.0; // Legacy fixed max sec
+    double angularConstantA = 60.0;         // Advanced: a * sqrt(n) arcsec
     double minRelativePrecision = 1000.0;   // 1 : N (0 = advisory only)
-    double coordClosureTol = 0.01;          // Coordinate closure check tolerance (units)
+    double coordClosureTol = 0.01;          // Coordinate closure check tolerance
 };
 
 struct StationResult {
@@ -142,9 +155,16 @@ struct StationResult {
     double corrAngleDeg = 0.0;
     std::string corrAngleDms;
 
+    bool isReferenceBearing = false;
     double bearingDeg = 0.0;
     std::string bearingDms;
+    double backBearingDeg = 0.0;
+    std::string backBearingDms;
     std::string quadrantBearing;
+    bool hasKnownBearingCheck = false;
+    double knownBearingInputDeg = 0.0;
+    double bearingCheckDiffSec = 0.0;
+
     double distance = 0.0;
 
     double deltaERaw = 0.0;
@@ -172,6 +192,7 @@ struct StationResult {
 
     double areaTermEN = 0.0;
     double areaTermNE = 0.0;
+    double dmdValue = 0.0;
     std::string remarks;
 };
 
@@ -202,14 +223,17 @@ struct TraverseResult {
     DistanceUnit distanceUnit = DistanceUnit::Meters;
     int decimalPlaces = 3;
 
+    int referenceBearingIndex = 0;
+    std::string referenceStationName;
+
     double sumObsAnglesDeg = 0.0;
     std::string sumObsAnglesDms;
     double theoreticalAngleSumDeg = 0.0;
     std::string theoreticalAngleSumDms;
-    double angularMisclosureDeg = 0.0;   // obs - theo
-    double angularMisclosureSec = 0.0;   // obs - theo in arcsec
-    double totalAngleCorrectionSec = 0.0; // theo - obs in arcsec
-    double angularToleranceSec = 0.0;    // a * sqrt(n) or maxAngularMisclosureSec
+    double angularMisclosureDeg = 0.0;     // obs - theo
+    double angularMisclosureSec = 0.0;     // obs - theo in arcsec
+    double totalAngleCorrectionSec = 0.0;  // theo - obs in arcsec
+    double angularToleranceSec = 0.0;      // a * sqrt(n)
     double angleCorrectionPerStnDeg = 0.0;
     double sumCorrAnglesDeg = 0.0;
     std::string sumCorrAnglesDms;
@@ -219,6 +243,8 @@ struct TraverseResult {
     double closingBearingCheckDeg = 0.0;
     std::string closingBearingDms;
     double bearingClosureErrDeg = 0.0;
+    double maxBearingConsistencyDiffSec = 0.0;
+    double maxForeBackErrSec = 0.0;
 
     double totalDistance = 0.0;
     double sumDeltaE = 0.0;
@@ -253,14 +279,17 @@ struct TraverseResult {
     double sumAreaEN = 0.0;
     double sumAreaNE = 0.0;
     double signedDoubleArea = 0.0;
-    double areaSqM = 0.0;       // Area in sq. units (or m^2 when meters)
+    double areaSqM = 0.0;
     double areaHectares = 0.0;
-    double areaSqUnits = 0.0;   // Area in current DistanceUnit^2
+    double areaSqUnits = 0.0;
+    double dmdAreaSqUnits = 0.0;
+    double dmdAreaSqM = 0.0;
     bool detectedClockwise = false;
+    bool hasSelfIntersection = false;
+    std::string selfIntersectionInfo;
 
     std::vector<StationResult> stations;
     std::vector<SelfCheckItem> selfChecks;
-    std::vector<std::string> stepByStepLines;
 };
 
 } // namespace traverse

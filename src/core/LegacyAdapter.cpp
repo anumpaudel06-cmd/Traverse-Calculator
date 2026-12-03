@@ -28,6 +28,40 @@ void copyCStr(char* dst, size_t cap, const std::string& src) {
     std::strncpy(dst, src.c_str(), cap - 1);
     dst[cap - 1] = '\0';
 }
+
+double resolveStationBearingDeg(const StationInput& st, AngleInputMode mode, bool& ok) {
+    ok = false;
+    if (!st.hasBearing) return 0.0;
+    if (!st.rawBearingText.empty()) {
+        ParsedAngle pa = parseAngleString(st.rawBearingText);
+        if (pa.valid) {
+            ok = true;
+            return normalizeBearing(pa.decimalDeg);
+        }
+    }
+    if (mode == AngleInputMode::DecimalDegrees) {
+        if (!std::isfinite(st.bearingDecimalDeg)) return 0.0;
+        ok = true;
+        return normalizeBearing(st.bearingDecimalDeg);
+    }
+    if (st.bearingDeg < 0 || st.bearingDeg >= 360 || st.bearingMin < 0 || st.bearingMin >= 60 ||
+        !std::isfinite(st.bearingSec) || st.bearingSec < 0.0 || st.bearingSec >= 60.0) {
+        return 0.0;
+    }
+    ok = true;
+    return normalizeBearing(dmsToDecimal(st.bearingDeg, st.bearingMin, st.bearingSec, 1));
+}
+
+double prevBearingFromAngle(double nextBearing, double angleDeg,
+                            AngleType angleType, ObsDirection obsDir) {
+    if (angleType == AngleType::Deflection) {
+        return normalizeBearing(nextBearing - angleDeg);
+    }
+    if (obsDir == ObsDirection::Clockwise) {
+        return normalizeBearing(nextBearing - 180.0 - angleDeg);
+    }
+    return normalizeBearing(nextBearing - 180.0 + angleDeg);
+}
 } // namespace
 
 TraverseResult LegacyAdapter::compute(
@@ -49,11 +83,11 @@ TraverseResult LegacyAdapter::compute(
     if (config.traverseType != TraverseType::ClosedLoop) {
         out.isValid = false;
         out.errorCode = ERR_INVALID_ANGLE_CONVENTION;
-        out.errorMessage = "Legacy / Classic mode supports Closed-Loop traverses only. Switch to New / Advanced Version for Link or Open traverses.";
+        out.errorMessage = "Legacy / Classic mode supports Closed-Loop traverses only. Switch to Advanced Version for Link or Open traverses.";
         out.selfChecks.push_back({"legacy_type", "Traverse Type (Legacy Mode)", CheckStatus::Fail,
                                   config.traverseType == TraverseType::Link ? "Link" : "Open",
                                   "Closed-Loop", out.errorMessage,
-                                  "Switch to New / Advanced Version in the top bar or select Closed-Loop."});
+                                  "Switch to Advanced Version or select Closed-Loop."});
         return out;
     }
 
@@ -62,10 +96,10 @@ TraverseResult LegacyAdapter::compute(
         config.angleType != AngleType::Deflection) {
         out.isValid = false;
         out.errorCode = ERR_INVALID_ANGLE_CONVENTION;
-        out.errorMessage = "Legacy / Classic mode supports Interior, Exterior, and Deflection angles only. Switch to Advanced Version for direct Bearings or Azimuths.";
+        out.errorMessage = "Legacy / Classic mode supports Interior, Exterior, and Deflection angles only. Switch to Advanced Version for Direct Bearings/Azimuths.";
         out.selfChecks.push_back({"legacy_angle_type", "Angle Type (Legacy Mode)", CheckStatus::Fail,
                                   "Bearing/Azimuth", "Interior/Exterior/Deflection", out.errorMessage,
-                                  "Switch to New / Advanced Version or change Angle Type."});
+                                  "Switch to Advanced Version or change Angle Type."});
         return out;
     }
 
@@ -80,23 +114,83 @@ TraverseResult LegacyAdapter::compute(
         return out;
     }
 
+    // Find reference bearing from ANY station in the table (fallback to config.initBearing)
+    int refIdx = -1;
+    double refBearingDeg = 0.0;
+    for (int i = 0; i < n; ++i) {
+        if (stations[i].hasBearing) {
+            bool okB = false;
+            double b = resolveStationBearingDeg(stations[i], config.angleInputMode, okB);
+            if (!okB) {
+                out.isValid = false;
+                out.errorCode = ERR_INVALID_DMS;
+                out.errorMessage = "Invalid bearing entered at station '" + stations[i].stationName + "'.";
+                return out;
+            }
+            refIdx = i;
+            refBearingDeg = b;
+            break;
+        }
+    }
+
+    if (refIdx < 0 && config.hasInitBearing) {
+        refIdx = 0;
+        if (config.angleInputMode == AngleInputMode::DecimalDegrees) {
+            refBearingDeg = normalizeBearing(config.initBearingDecimalDeg);
+        } else {
+            refBearingDeg = normalizeBearing(dmsToDecimal(config.initBearingDeg, config.initBearingMin, config.initBearingSec, 1));
+        }
+    }
+
+    if (refIdx < 0) {
+        out.isValid = false;
+        out.errorCode = ERR_MISSING_REQUIRED_FIELD;
+        out.errorMessage = "Enter a known Bearing in the station table for at least one station.";
+        return out;
+    }
+
+    out.referenceBearingIndex = refIdx;
+    out.referenceStationName = stations[refIdx].stationName;
+
+    // Resolve angles to compute corrected angles so we can back-propagate refIdx -> 0 if refIdx > 0
+    std::vector<double> obsAngles(n, 0.0);
+    for (int i = 0; i < n; ++i) {
+        const auto& st = stations[i];
+        if (config.angleInputMode == AngleInputMode::DecimalDegrees) {
+            obsAngles[i] = st.angleDecimalDeg;
+        } else {
+            double mag = dmsToDecimal(st.angleDeg, st.angleMin, st.angleSec, 1);
+            obsAngles[i] = (config.angleType == AngleType::Deflection)
+                ? (st.deflectionDir >= 0 ? mag : -mag)
+                : mag;
+        }
+    }
+    double sumObs = 0.0;
+    for (double a : obsAngles) sumObs += a;
+    double theo = (config.angleType == AngleType::Interior)
+        ? (n - 2) * 180.0
+        : (config.angleType == AngleType::Exterior ? (n + 2) * 180.0
+                                                   : (config.traverseDirection == TraverseDirection::Clockwise ? 360.0 : -360.0));
+    double corrPerStn = (theo - sumObs) / static_cast<double>(n);
+
+    double initB0 = refBearingDeg;
+    for (int i = refIdx; i > 0; --i) {
+        initB0 = prevBearingFromAngle(initB0, obsAngles[i] + corrPerStn, config.angleType, config.obsDirection);
+    }
+
     TraverseConfig nativeCfg{};
     std::memset(&nativeCfg, 0, sizeof(nativeCfg));
 
-    if (config.angleInputMode == AngleInputMode::DecimalDegrees) {
+    {
         int sign = 1, d = 0, m = 0;
         double s = 0.0;
-        decomposeDms(config.initBearingDecimalDeg, true, false, sign, d, m, s);
+        decomposeDms(initB0, true, false, sign, d, m, s);
         nativeCfg.init_bearing_deg = d;
         nativeCfg.init_bearing_min = m;
         nativeCfg.init_bearing_sec = s;
-    } else {
-        nativeCfg.init_bearing_deg = config.initBearingDeg;
-        nativeCfg.init_bearing_min = config.initBearingMin;
-        nativeCfg.init_bearing_sec = config.initBearingSec;
     }
 
-    nativeCfg.has_init_bearing = config.hasInitBearing ? 1 : 0;
+    nativeCfg.has_init_bearing = 1;
     nativeCfg.has_init_easting = 1;
     nativeCfg.init_easting = config.initEasting;
     nativeCfg.has_init_northing = 1;
@@ -231,9 +325,14 @@ TraverseResult LegacyAdapter::compute(
         sr.angleCorrectionText = fmtSigned(sr.angleCorrectionSec, 3) + "\"";
         sr.corrAngleDeg = ns.corr_angle_deg;
         sr.corrAngleDms = ns.corr_angle_dms;
+
+        sr.isReferenceBearing = (i == refIdx);
         sr.bearingDeg = ns.bearing_deg;
         sr.bearingDms = ns.bearing_dms;
+        sr.backBearingDeg = normalizeBearing(ns.bearing_deg + 180.0);
+        sr.backBearingDms = formatDms(sr.backBearingDeg, true, false, false);
         sr.quadrantBearing = formatQuadrantBearing(ns.bearing_deg, false);
+
         sr.distance = ns.distance;
         sr.deltaERaw = ns.delta_e_raw;
         sr.deltaNRaw = ns.delta_n_raw;
@@ -260,7 +359,19 @@ TraverseResult LegacyAdapter::compute(
         sr.remarks = ns.remarks;
     }
 
-    // Build self-check diagnostics for Legacy run
+    // DMD cross-check
+    double dmd = out.stations[0].adjDeltaERaw;
+    double dmdSum = dmd * out.stations[0].adjDeltaNRaw;
+    out.stations[0].dmdValue = dmd;
+    for (int i = 1; i < n; ++i) {
+        dmd = dmd + out.stations[i - 1].adjDeltaERaw + out.stations[i].adjDeltaERaw;
+        out.stations[i].dmdValue = dmd;
+        dmdSum += dmd * out.stations[i].adjDeltaNRaw;
+    }
+    out.dmdAreaSqUnits = 0.5 * std::abs(dmdSum);
+    out.dmdAreaSqM = out.dmdAreaSqUnits;
+
+    // Self-check diagnostics
     out.selfChecks.push_back({
         "ang_tol", "Angular Misclosure vs Tolerance", CheckStatus::Pass,
         fmtSigned(out.angularMisclosureSec, 2) + "\"",
@@ -273,6 +384,13 @@ TraverseResult LegacyAdapter::compute(
         out.sumCorrAnglesDms, out.theoreticalAngleSumDms,
         "Sum of corrected angles equals theoretical sum.", ""
     });
+    out.selfChecks.push_back({
+        "brg_close", "Bearing Propagation & Loop Closure",
+        std::abs(out.bearingClosureErrDeg * 3600.0) < 1e-3 ? CheckStatus::Pass : CheckStatus::Fail,
+        "Err = " + fmtNum(out.bearingClosureErrDeg * 3600.0, 4) + "\" (ref: " + out.referenceStationName + ")",
+        "0.0000\"",
+        "All bearings propagated from reference station " + out.referenceStationName + " and closed back cleanly.", ""
+    });
     bool precOk = out.isExactClosure || (config.minRelativePrecision <= 0.0) || (out.relativePrecisionDenom >= config.minRelativePrecision);
     bool tertiaryWarn = !out.isExactClosure && out.relativePrecisionDenom < 2000.0;
     out.selfChecks.push_back({
@@ -284,37 +402,16 @@ TraverseResult LegacyAdapter::compute(
         tertiaryWarn ? "Verify tape/EDM distances and station centering." : ""
     });
     out.selfChecks.push_back({
-        "sum_dn", "Sum of Adjusted Latitudes",
-        std::abs(out.sumDispAdjDeltaN) < 1e-9 ? CheckStatus::Pass : CheckStatus::Fail,
-        fmtNum(out.sumDispAdjDeltaN, out.decimalPlaces) + " m", "0.000",
-        "Controlled rounding balanced displayed latitudes to exact zero sum.", ""
-    });
-    out.selfChecks.push_back({
-        "sum_de", "Sum of Adjusted Departures",
-        std::abs(out.sumDispAdjDeltaE) < 1e-9 ? CheckStatus::Pass : CheckStatus::Fail,
-        fmtNum(out.sumDispAdjDeltaE, out.decimalPlaces) + " m", "0.000",
-        "Controlled rounding balanced displayed departures to exact zero sum.", ""
-    });
-    out.selfChecks.push_back({
         "coord_close", "Coordinate Closure",
         (std::abs(out.coordClosureErrE) < 1e-9 && std::abs(out.coordClosureErrN) < 1e-9) ? CheckStatus::Pass : CheckStatus::Fail,
         "dE=" + fmtNum(out.coordClosureErrE, out.decimalPlaces) + ", dN=" + fmtNum(out.coordClosureErrN, out.decimalPlaces),
         "0, 0", "Closing coordinates match starting station coordinates.", ""
     });
     out.selfChecks.push_back({
-        "area_calc", "Area Calculation (Shoelace)", CheckStatus::Pass,
-        fmtNum(out.areaSqM, 3) + " m\xC2\xB2 (" + fmtNum(out.areaHectares, 5) + " ha)",
-        "> 0 m\xC2\xB2", "Coordinate shoelace area computed cleanly.", ""
-    });
-    out.selfChecks.push_back({
-        "input_valid", "Invalid Input Detection", CheckStatus::Pass,
-        "No invalid inputs", "Valid DMS, distances > 0, unique names",
-        "All station observations passed Legacy validation.", ""
-    });
-    out.selfChecks.push_back({
-        "round_cons", "Rounding Consistency", CheckStatus::Pass,
-        "dE bal=" + fmtSigned(out.totalRoundingAdjE, out.decimalPlaces) + ", dN bal=" + fmtSigned(out.totalRoundingAdjN, out.decimalPlaces),
-        "Exact displayed closure", "Controlled balance rounding applied.", ""
+        "area_dmd", "Area Cross-Check (Shoelace vs DMD)",
+        std::abs(out.areaSqM - out.dmdAreaSqM) < 1e-4 ? CheckStatus::Pass : CheckStatus::Warning,
+        "Shoelace=" + fmtNum(out.areaSqM, 3) + " m2 | DMD=" + fmtNum(out.dmdAreaSqM, 3) + " m2",
+        "Exact match", "Coordinate Shoelace area matches Double Meridian Distance (DMD) area.", ""
     });
 
     return out;

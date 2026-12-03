@@ -1,8 +1,15 @@
 # Build artifacts
 /build/
 /build-*/
-/AppDir/
-/dist_win/
+/desktop/node_modules/
+/desktop/dist/
+/desktop/bin/
+/android_app/.gradle/
+/android_app/build/
+/android_app/app/build/
+/android_app/app/.cxx/
+/android_app/app/src/main/assets/
+/android_app/local.properties
 *.o
 *.obj
 *.a
@@ -13,10 +20,5 @@
 *.AppImage
 *.zip
 *.keystore
-
-# IDE & OS
-.vscode/
-.idea/
-*.swp
-.DS_Store
 Testing/
+.DS_Store

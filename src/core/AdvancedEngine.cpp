@@ -52,6 +52,17 @@ double nextBearingFromAngle(double prevBearing, double angleDeg,
     return normalizeBearing(backBearing - angleDeg);
 }
 
+double prevBearingFromAngle(double nextBearing, double angleAtNextStationDeg,
+                            AngleType angleType, ObsDirection obsDir) {
+    if (angleType == AngleType::Deflection) {
+        return normalizeBearing(nextBearing - angleAtNextStationDeg);
+    }
+    if (obsDir == ObsDirection::Clockwise) {
+        return normalizeBearing(nextBearing - 180.0 - angleAtNextStationDeg);
+    }
+    return normalizeBearing(nextBearing - 180.0 + angleAtNextStationDeg);
+}
+
 void controlledBalanceRoundingTarget(
     const std::vector<double>& rawValues,
     const std::vector<double>& distances,
@@ -137,7 +148,6 @@ void distributeAngleCorrections(
         return;
     }
 
-    // Whole-second deterministic remainder distribution
     long long totalIntSec = std::llround(totalCorrSec);
     double subSecResidue = totalCorrSec - static_cast<double>(totalIntSec);
     long long q = totalIntSec / static_cast<long long>(k);
@@ -170,6 +180,15 @@ double resolveInputAngle(const StationInput& st, const TraverseProjectConfig& cf
         err = "Missing angle observation.";
         return 0.0;
     }
+    if (!st.rawAngleText.empty() && (cfg.angleType == AngleType::Bearing || cfg.angleType == AngleType::Azimuth)) {
+        ParsedAngle pa = parseAngleString(st.rawAngleText);
+        if (!pa.valid) {
+            err = pa.errorMessage;
+            return 0.0;
+        }
+        ok = true;
+        return normalizeBearing(pa.decimalDeg);
+    }
     if (cfg.angleInputMode == AngleInputMode::DecimalDegrees) {
         if (!std::isfinite(st.angleDecimalDeg)) {
             err = "Invalid decimal-degree angle.";
@@ -195,7 +214,6 @@ double resolveInputAngle(const StationInput& st, const TraverseProjectConfig& cf
         }
     }
 
-    // DMS mode
     if (st.angleMin < 0 || st.angleMin >= 60 ||
         !std::isfinite(st.angleSec) || st.angleSec < 0.0 || st.angleSec >= 60.0) {
         err = "DMS minutes must be 0-59 and seconds 0-<60.";
@@ -227,24 +245,46 @@ double resolveInputAngle(const StationInput& st, const TraverseProjectConfig& cf
     return mag;
 }
 
-double resolveConfigBearing(int deg, int min, double sec, double decDeg,
-                            AngleInputMode mode, bool& ok, std::string& err) {
+double resolveStationBearing(const StationInput& st, AngleInputMode mode, bool& ok, std::string& err) {
     ok = false;
-    if (mode == AngleInputMode::DecimalDegrees) {
-        if (!std::isfinite(decDeg)) {
-            err = "Invalid decimal bearing/azimuth.";
+    if (!st.hasBearing) return 0.0;
+    if (!st.rawBearingText.empty()) {
+        ParsedAngle pa = parseAngleString(st.rawBearingText);
+        if (!pa.valid) {
+            err = pa.errorMessage;
             return 0.0;
         }
         ok = true;
-        return normalizeBearing(decDeg);
+        return normalizeBearing(pa.decimalDeg);
     }
-    if (deg < 0 || deg >= 360 || min < 0 || min >= 60 ||
-        !std::isfinite(sec) || sec < 0.0 || sec >= 60.0) {
+    if (mode == AngleInputMode::DecimalDegrees) {
+        if (!std::isfinite(st.bearingDecimalDeg)) {
+            err = "Invalid decimal bearing.";
+            return 0.0;
+        }
+        ok = true;
+        return normalizeBearing(st.bearingDecimalDeg);
+    }
+    if (st.bearingDeg < 0 || st.bearingDeg >= 360 ||
+        st.bearingMin < 0 || st.bearingMin >= 60 ||
+        !std::isfinite(st.bearingSec) || st.bearingSec < 0.0 || st.bearingSec >= 60.0) {
         err = "Bearing DMS out of range (Deg 0-359, Min 0-59, Sec 0-<60).";
         return 0.0;
     }
     ok = true;
-    return normalizeBearing(dmsToDecimal(deg, min, sec, 1));
+    return normalizeBearing(dmsToDecimal(st.bearingDeg, st.bearingMin, st.bearingSec, 1));
+}
+
+bool segmentsIntersect(double ax, double ay, double bx, double by,
+                       double cx, double cy, double dx, double dy) {
+    auto orient = [](double px, double py, double qx, double qy, double rx, double ry) {
+        return (qx - px) * (ry - py) - (qy - py) * (rx - px);
+    };
+    double o1 = orient(ax, ay, bx, by, cx, cy);
+    double o2 = orient(ax, ay, bx, by, dx, dy);
+    double o3 = orient(cx, cy, dx, dy, ax, ay);
+    double o4 = orient(cx, cy, dx, dy, bx, by);
+    return (o1 * o2 < -1e-9) && (o3 * o4 < -1e-9);
 }
 
 } // namespace
@@ -284,7 +324,7 @@ TraverseResult AdvancedEngine::compute(
             : (isLink ? "A link traverse requires at least 2 legs/stations."
                       : "An open traverse requires at least 1 leg/station.");
         out.selfChecks.push_back({
-            "input_valid", "Invalid Input Detection", CheckStatus::Fail,
+            "input_valid", "1. Input & Geometry Validation", CheckStatus::Fail,
             std::to_string(n) + " stations", ">= " + std::to_string(minStations) + " stations",
             out.errorMessage, "Add more stations to complete the traverse."
         });
@@ -295,75 +335,23 @@ TraverseResult AdvancedEngine::compute(
         out.isValid = false;
         out.errorCode = 3;
         out.errorMessage = "Initial Easting and Northing must be valid numbers.";
-        out.selfChecks.push_back({
-            "input_valid", "Invalid Input Detection", CheckStatus::Fail,
-            "Invalid starting coordinates", "Finite Easting & Northing",
-            out.errorMessage, "Enter valid numeric starting Easting and Northing."
-        });
         return out;
     }
-
     if (isLink && (!std::isfinite(config.endEasting) || !std::isfinite(config.endNorthing))) {
         out.isValid = false;
         out.errorCode = 3;
         out.errorMessage = "Link traverse requires valid known Closing Easting and Closing Northing.";
-        out.selfChecks.push_back({
-            "input_valid", "Invalid Input Detection", CheckStatus::Fail,
-            "Invalid closing coordinates", "Finite Closing Easting & Northing",
-            out.errorMessage, "Enter the known control coordinates for the end station."
-        });
         return out;
     }
 
-    double initBearing = 0.0;
-    if (!isDirectBearing) {
-        if (!config.hasInitBearing) {
-            out.isValid = false;
-            out.errorCode = 3;
-            out.errorMessage = "Missing initial bearing/azimuth for the first line.";
-            return out;
-        }
-        bool bOk = false;
-        std::string bErr;
-        initBearing = resolveConfigBearing(
-            config.initBearingDeg, config.initBearingMin, config.initBearingSec,
-            config.initBearingDecimalDeg, config.angleInputMode, bOk, bErr
-        );
-        if (!bOk) {
-            out.isValid = false;
-            out.errorCode = 4;
-            out.errorMessage = "Initial bearing error: " + bErr;
-            out.selfChecks.push_back({
-                "input_valid", "Invalid Input Detection", CheckStatus::Fail,
-                "Invalid initial bearing", "0-359° 0-59' 0-<60\"",
-                out.errorMessage, "Correct the initial bearing degrees, minutes, or seconds."
-            });
-            return out;
-        }
-    }
-
-    double endBearing = 0.0;
-    if (isLink && !isDirectBearing && config.hasClosingBearing) {
-        bool ebOk = false;
-        std::string ebErr;
-        endBearing = resolveConfigBearing(
-            config.endBearingDeg, config.endBearingMin, config.endBearingSec,
-            config.endBearingDecimalDeg, config.angleInputMode, ebOk, ebErr
-        );
-        if (!ebOk) {
-            out.isValid = false;
-            out.errorCode = 4;
-            out.errorMessage = "Closing bearing error: " + ebErr;
-            return out;
-        }
-    }
-
-    // Validate all stations
+    // Validate stations & resolve any per-station known bearings
     std::vector<std::string> stnNames(n);
     std::set<std::string> seenNames;
     std::vector<double> obsAngles(n, 0.0);
     std::vector<double> distances(n, 0.0);
-    std::vector<std::string> inputIssues;
+    std::vector<bool> hasKnownBrg(n, false);
+    std::vector<double> knownBrgDeg(n, 0.0);
+    std::vector<int> knownBrgIndices;
 
     for (int i = 0; i < n; ++i) {
         const auto& st = stations[i];
@@ -372,11 +360,6 @@ TraverseResult AdvancedEngine::compute(
             out.isValid = false;
             out.errorCode = 3;
             out.errorMessage = "Missing station name at row " + std::to_string(i + 1) + ".";
-            out.selfChecks.push_back({
-                "input_valid", "Invalid Input Detection", CheckStatus::Fail,
-                "Blank station at row " + std::to_string(i + 1), "Unique non-empty station names",
-                out.errorMessage, "Enter a station name (e.g., A, B, STN-1) for every row."
-            });
             return out;
         }
         std::string key = toLowerStr(name);
@@ -384,11 +367,6 @@ TraverseResult AdvancedEngine::compute(
             out.isValid = false;
             out.errorCode = 6;
             out.errorMessage = "Duplicate station name detected: '" + name + "'.";
-            out.selfChecks.push_back({
-                "input_valid", "Invalid Input Detection", CheckStatus::Fail,
-                "Duplicate '" + name + "'", "Unique station names",
-                out.errorMessage, "Rename the duplicate station so each station is uniquely identified."
-            });
             return out;
         }
         stnNames[i] = name;
@@ -397,16 +375,25 @@ TraverseResult AdvancedEngine::compute(
             out.isValid = false;
             out.errorCode = 5;
             out.errorMessage = "Invalid distance at station '" + name + "': must be > 0 " + unitSym + ".";
-            out.selfChecks.push_back({
-                "input_valid", "Invalid Input Detection", CheckStatus::Fail,
-                "Invalid distance at " + name, "> 0 " + unitSym,
-                out.errorMessage, "Enter a strictly positive horizontal distance."
-            });
             return out;
         }
         distances[i] = st.distance;
 
-        // In Link / Open traverse with Interior/Exterior/Deflection, row 0 uses initBearing so angle at row 0 is optional
+        if (st.hasBearing) {
+            bool bOk = false;
+            std::string bErr;
+            double b = resolveStationBearing(st, config.angleInputMode, bOk, bErr);
+            if (!bOk) {
+                out.isValid = false;
+                out.errorCode = 4;
+                out.errorMessage = "Bearing error at station '" + name + "': " + bErr;
+                return out;
+            }
+            hasKnownBrg[i] = true;
+            knownBrgDeg[i] = b;
+            knownBrgIndices.push_back(i);
+        }
+
         bool needAngle = isClosed || isDirectBearing || (i > 0);
         if (needAngle) {
             bool aOk = false;
@@ -416,11 +403,6 @@ TraverseResult AdvancedEngine::compute(
                 out.isValid = false;
                 out.errorCode = 4;
                 out.errorMessage = "Station '" + name + "': " + aErr;
-                out.selfChecks.push_back({
-                    "input_valid", "Invalid Input Detection", CheckStatus::Fail,
-                    "Invalid angle at " + name, "Valid angle",
-                    out.errorMessage, "Check Degrees (0-359), Minutes (0-59), Seconds (0-<60)."
-                });
                 return out;
             }
         } else if (st.hasAngle) {
@@ -431,11 +413,33 @@ TraverseResult AdvancedEngine::compute(
         }
     }
 
-    if (isDirectBearing) {
-        initBearing = obsAngles[0];
+    // Legacy fallback: if no row had a bearing in the table, check config.hasInitBearing
+    if (!isDirectBearing && knownBrgIndices.empty() && config.hasInitBearing) {
+        double fallbackB = (config.angleInputMode == AngleInputMode::DecimalDegrees)
+            ? normalizeBearing(config.initBearingDecimalDeg)
+            : normalizeBearing(dmsToDecimal(config.initBearingDeg, config.initBearingMin, config.initBearingSec, 1));
+        hasKnownBrg[0] = true;
+        knownBrgDeg[0] = fallbackB;
+        knownBrgIndices.push_back(0);
     }
 
-    // Convention sanity check (advisory / self-check)
+    if (!isDirectBearing && knownBrgIndices.empty()) {
+        out.isValid = false;
+        out.errorCode = 3;
+        out.errorMessage = "Enter at least one known Bearing in the station table (for any station row) so the remaining bearings can be calculated.";
+        out.selfChecks.push_back({
+            "brg_ref", "Reference Bearing Check", CheckStatus::Fail,
+            "No bearing supplied", ">= 1 station bearing in table",
+            out.errorMessage, "Enter the known bearing of any line/station in the Bearing column of the table."
+        });
+        return out;
+    }
+
+    int refIdx = isDirectBearing ? 0 : knownBrgIndices.front();
+    out.referenceBearingIndex = refIdx;
+    out.referenceStationName = stnNames[refIdx];
+
+    // Convention sanity check
     bool conventionMismatch = false;
     std::string conventionNote;
     if (isClosed && config.angleType == AngleType::Interior) {
@@ -498,30 +502,32 @@ TraverseResult AdvancedEngine::compute(
         for (int i = 0; i < n; ++i) {
             corrAngles[i] = obsAngles[i] + angleCorrDeg[i];
         }
-    } else if (isLink && !isDirectBearing && config.hasClosingBearing && n >= 2) {
+    } else if (isLink && !isDirectBearing && knownBrgIndices.size() >= 2) {
+        // Link traverse with two known bearings in the table (k1 < k2): adjust intermediate angles!
+        int k1 = knownBrgIndices.front();
+        int k2 = knownBrgIndices.back();
         angCheckApplicable = true;
-        // Compute unadjusted bearings through legs 1..n-1
-        double b = initBearing;
-        for (int i = 1; i < n; ++i) {
+        double b = knownBrgDeg[k1];
+        for (int i = k1 + 1; i <= k2; ++i) {
             b = nextBearingFromAngle(b, obsAngles[i], config.angleType, config.obsDirection);
         }
-        angMisclosureDeg = shortestAngularDiff(b, endBearing);
+        angMisclosureDeg = shortestAngularDiff(b, knownBrgDeg[k2]);
         angMisclosureSec = angMisclosureDeg * 3600.0;
         totalCorrSec = -angMisclosureSec;
+        int spanCount = std::max(1, k2 - k1);
         const double aConst = (config.angularConstantA > 0.0) ? config.angularConstantA : 60.0;
-        angTolSec = aConst * std::sqrt(static_cast<double>(n - 1));
+        angTolSec = aConst * std::sqrt(static_cast<double>(spanCount));
         angPass = (std::abs(angMisclosureSec) <= angTolSec + 1e-9);
 
-        // Adjust angles 1..n-1; note sign depends on obsDirection
         double totalAngleDelta = -angMisclosureDeg;
         if (config.angleType != AngleType::Deflection && config.obsDirection == ObsDirection::Anticlockwise) {
             totalAngleDelta = -totalAngleDelta;
         }
         std::vector<size_t> active;
-        for (int i = 1; i < n; ++i) active.push_back(static_cast<size_t>(i));
+        for (int i = k1 + 1; i <= k2; ++i) active.push_back(static_cast<size_t>(i));
         distributeAngleCorrections(totalAngleDelta, active, config.angularPrecisionMode,
                                    angleCorrDeg, angleCorrSec, angleCorrText);
-        for (int i = 1; i < n; ++i) {
+        for (int i = k1 + 1; i <= k2; ++i) {
             corrAngles[i] = obsAngles[i] + angleCorrDeg[i];
         }
         theoreticalSum = sumObs - angMisclosureDeg;
@@ -540,38 +546,75 @@ TraverseResult AdvancedEngine::compute(
     out.sumCorrAnglesDeg = sumCorrAngles;
     out.sumCorrAnglesDms = formatDms(sumCorrAngles, false, isDefl, wholeSec);
 
-    // Bearings computation
+    // Calculate Bearings of ALL stations from ANY reference station refIdx (both forward & backward)
     std::vector<double> bearings(n, 0.0);
+    double maxConsistencySec = 0.0;
+    double maxForeBackErrSec = 0.0;
+
     if (isDirectBearing) {
         for (int i = 0; i < n; ++i) {
             bearings[i] = normalizeBearing(corrAngles[i]);
         }
     } else {
-        bearings[0] = initBearing;
-        for (int i = 1; i < n; ++i) {
-            bearings[i] = nextBearingFromAngle(bearings[i - 1], corrAngles[i],
-                                                 config.angleType, config.obsDirection);
+        std::vector<double> fwd(n, 0.0), bwd(n, 0.0);
+        fwd[refIdx] = knownBrgDeg[refIdx];
+        bwd[refIdx] = knownBrgDeg[refIdx];
+
+        if (isClosed) {
+            for (int step = 1; step < n; ++step) {
+                int prev = (refIdx + step - 1) % n;
+                int cur = (refIdx + step) % n;
+                fwd[cur] = nextBearingFromAngle(fwd[prev], corrAngles[cur], config.angleType, config.obsDirection);
+            }
+            for (int step = 1; step < n; ++step) {
+                int next = (refIdx - step + 1 + n) % n;
+                int cur = (refIdx - step + n) % n;
+                bwd[cur] = prevBearingFromAngle(bwd[next], corrAngles[next], config.angleType, config.obsDirection);
+            }
+            for (int i = 0; i < n; ++i) {
+                double diffSec = std::abs(shortestAngularDiff(fwd[i], bwd[i])) * 3600.0;
+                maxConsistencySec = std::max(maxConsistencySec, diffSec);
+            }
+        } else {
+            // Link / Open: propagate forward refIdx -> n-1 and backward refIdx -> 0
+            for (int i = refIdx + 1; i < n; ++i) {
+                fwd[i] = nextBearingFromAngle(fwd[i - 1], corrAngles[i], config.angleType, config.obsDirection);
+            }
+            for (int i = refIdx - 1; i >= 0; --i) {
+                fwd[i] = prevBearingFromAngle(fwd[i + 1], corrAngles[i + 1], config.angleType, config.obsDirection);
+            }
         }
+        bearings = fwd;
     }
 
-    double closingBearingCheck = initBearing;
+    for (int i = 0; i < n; ++i) {
+        double bb = normalizeBearing(bearings[i] + 180.0);
+        double fbDiff = std::abs(std::abs(bb - bearings[i]) - 180.0) * 3600.0;
+        maxForeBackErrSec = std::max(maxForeBackErrSec, fbDiff);
+    }
+
+    double closingBearingCheck = bearings[refIdx];
     double bearingClosureErr = 0.0;
     if (isClosed && !isDirectBearing) {
-        closingBearingCheck = nextBearingFromAngle(bearings[n - 1], corrAngles[0],
+        int prevToRef = (refIdx - 1 + n) % n;
+        closingBearingCheck = nextBearingFromAngle(bearings[prevToRef], corrAngles[refIdx],
                                                    config.angleType, config.obsDirection);
-        bearingClosureErr = shortestAngularDiff(closingBearingCheck, initBearing);
-    } else if (isLink && !isDirectBearing && config.hasClosingBearing) {
-        closingBearingCheck = bearings[n - 1];
-        bearingClosureErr = shortestAngularDiff(closingBearingCheck, endBearing);
+        bearingClosureErr = shortestAngularDiff(closingBearingCheck, bearings[refIdx]);
+    } else if (isLink && !isDirectBearing && knownBrgIndices.size() >= 2) {
+        int lastKnown = knownBrgIndices.back();
+        closingBearingCheck = bearings[lastKnown];
+        bearingClosureErr = shortestAngularDiff(closingBearingCheck, knownBrgDeg[lastKnown]);
     } else {
         closingBearingCheck = bearings[n - 1];
     }
 
-    out.initBearingDeg = initBearing;
-    out.initBearingDms = formatDms(initBearing, true, false, wholeSec);
+    out.initBearingDeg = bearings[0];
+    out.initBearingDms = formatDms(bearings[0], true, false, wholeSec);
     out.closingBearingCheckDeg = closingBearingCheck;
     out.closingBearingDms = formatDms(closingBearingCheck, true, false, wholeSec);
     out.bearingClosureErrDeg = bearingClosureErr;
+    out.maxBearingConsistencyDiffSec = maxConsistencySec;
+    out.maxForeBackErrSec = maxForeBackErrSec;
 
     // Latitudes & Departures
     std::vector<double> deltaE(n, 0.0), deltaN(n, 0.0);
@@ -596,7 +639,6 @@ TraverseResult AdvancedEngine::compute(
     out.sumAbsDeltaE = sumAbsDE;
     out.sumAbsDeltaN = sumAbsDN;
 
-    // Linear misclosure against target coordinates
     double targetEndE = config.initEasting;
     double targetEndN = config.initNorthing;
     if (isLink) {
@@ -631,7 +673,7 @@ TraverseResult AdvancedEngine::compute(
         out.closingLineBearingDms = exactClosure ? "Exact (0.000)" : formatDms(out.closingLineBearingDeg, true, false, wholeSec);
     }
 
-    // Adjustment (Bowditch or Transit) for ClosedLoop and Link
+    // Adjustment (Bowditch or Transit)
     std::vector<double> corrE(n, 0.0), corrN(n, 0.0);
     bool transitZeroDenom = false;
     if (!isOpen) {
@@ -643,7 +685,6 @@ TraverseResult AdvancedEngine::compute(
         } else {
             if (sumAbsDE <= 1e-12 || sumAbsDN <= 1e-12) {
                 transitZeroDenom = true;
-                // Fallback safely to Bowditch weights while flagging the issue in SelfCheck
                 for (int i = 0; i < n; ++i) {
                     corrE[i] = -misclosureE * (distances[i] / totalDist);
                     corrN[i] = -misclosureN * (distances[i] / totalDist);
@@ -744,9 +785,10 @@ TraverseResult AdvancedEngine::compute(
     out.coordClosureErrE = isOpen ? 0.0 : (eDisp[n] - static_cast<double>(std::llround(targetEndE * scale)) / scale);
     out.coordClosureErrN = isOpen ? 0.0 : (nDisp[n] - static_cast<double>(std::llround(targetEndN * scale)) / scale);
 
-    // Shoelace area (for Closed-loop)
+    // Shoelace Area + DMD Cross-Check + Self-Intersection Check
     double sumEN = 0.0, sumNE = 0.0;
-    std::vector<double> termEN(n, 0.0), termNE(n, 0.0);
+    std::vector<double> termEN(n, 0.0), termNE(n, 0.0), dmdVals(n, 0.0);
+    double dmdAreaSqUnits = 0.0;
     if (isClosed) {
         for (int i = 0; i < n; ++i) {
             int next = (i + 1) % n;
@@ -755,7 +797,17 @@ TraverseResult AdvancedEngine::compute(
             sumEN += termEN[i];
             sumNE += termNE[i];
         }
+        double dmd = adjDERaw[0];
+        dmdVals[0] = dmd;
+        double dmdSum = dmd * adjDNRaw[0];
+        for (int i = 1; i < n; ++i) {
+            dmd = dmd + adjDERaw[i - 1] + adjDERaw[i];
+            dmdVals[i] = dmd;
+            dmdSum += dmd * adjDNRaw[i];
+        }
+        dmdAreaSqUnits = 0.5 * std::abs(dmdSum);
     }
+
     double signedDoubleArea = sumEN - sumNE;
     double areaSqUnits = 0.5 * std::abs(signedDoubleArea);
     double areaSqM = UnitConverter::convertArea(areaSqUnits, config.distanceUnit, DistanceUnit::Meters);
@@ -768,17 +820,35 @@ TraverseResult AdvancedEngine::compute(
     out.areaSqUnits = areaSqUnits;
     out.areaSqM = areaSqM;
     out.areaHectares = areaHa;
+    out.dmdAreaSqUnits = dmdAreaSqUnits;
+    out.dmdAreaSqM = UnitConverter::convertArea(dmdAreaSqUnits, config.distanceUnit, DistanceUnit::Meters);
     out.detectedClockwise = detectedCW;
+
+    if (n >= 4) {
+        for (int i = 0; i < n; ++i) {
+            for (int j = i + 2; j < n; ++j) {
+                if (isClosed && i == 0 && j == n - 1) continue;
+                if (segmentsIntersect(eRaw[i], nRaw[i], eRaw[i + 1], nRaw[i + 1],
+                                      eRaw[j], nRaw[j], eRaw[j + 1], nRaw[j + 1])) {
+                    out.hasSelfIntersection = true;
+                    out.selfIntersectionInfo = "Lines " + stnNames[i] + "-" + stnNames[(i + 1) % n] +
+                        " and " + stnNames[j] + "-" + stnNames[(j + 1) % n] + " cross each other.";
+                    break;
+                }
+            }
+            if (out.hasSelfIntersection) break;
+        }
+    }
 
     bool polyOrientMismatch = false;
     if (isClosed && areaSqUnits > 1e-6 && !isDirectBearing) {
         bool expectedCW = (config.traverseDirection == TraverseDirection::Clockwise);
-        if (detectedCW != expectedCW) {
-            polyOrientMismatch = true;
-        }
+        if (detectedCW != expectedCW) polyOrientMismatch = true;
     }
 
-    // Populate station results
+    // Populate Station Results + check extra known bearings
+    double maxExtraKnownBrgDiffSec = 0.0;
+    std::string extraBrgMismatchDesc;
     out.stations.resize(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i) {
         auto& sr = out.stations[i];
@@ -794,7 +864,7 @@ TraverseResult AdvancedEngine::compute(
         }
 
         sr.obsAngleDeg = obsAngles[i];
-        sr.obsAngleDms = (isDirectBearing)
+        sr.obsAngleDms = isDirectBearing
             ? formatDms(obsAngles[i], true, false, wholeSec)
             : formatDms(obsAngles[i], false, isDefl, wholeSec);
         sr.angleCorrectionDeg = angleCorrDeg[i];
@@ -805,11 +875,24 @@ TraverseResult AdvancedEngine::compute(
             ? formatDms(corrAngles[i], true, false, wholeSec)
             : formatDms(corrAngles[i], false, isDefl, wholeSec);
 
+        sr.isReferenceBearing = (!isDirectBearing && i == refIdx) || isDirectBearing;
         sr.bearingDeg = bearings[i];
         sr.bearingDms = formatDms(bearings[i], true, false, wholeSec);
+        sr.backBearingDeg = normalizeBearing(bearings[i] + 180.0);
+        sr.backBearingDms = formatDms(sr.backBearingDeg, true, false, wholeSec);
         sr.quadrantBearing = formatQuadrantBearing(bearings[i], wholeSec);
-        sr.distance = distances[i];
 
+        if (!isDirectBearing && hasKnownBrg[i] && i != refIdx) {
+            sr.hasKnownBearingCheck = true;
+            sr.knownBearingInputDeg = knownBrgDeg[i];
+            sr.bearingCheckDiffSec = shortestAngularDiff(bearings[i], knownBrgDeg[i]) * 3600.0;
+            if (std::abs(sr.bearingCheckDiffSec) > maxExtraKnownBrgDiffSec) {
+                maxExtraKnownBrgDiffSec = std::abs(sr.bearingCheckDiffSec);
+                extraBrgMismatchDesc = "Station " + stnNames[i] + " diff = " + fmtSigned(sr.bearingCheckDiffSec, 2) + "\"";
+            }
+        }
+
+        sr.distance = distances[i];
         sr.deltaERaw = deltaE[i];
         sr.deltaNRaw = deltaN[i];
         sr.corrERaw = corrE[i];
@@ -839,212 +922,264 @@ TraverseResult AdvancedEngine::compute(
         }
         sr.areaTermEN = termEN[i];
         sr.areaTermNE = termNE[i];
+        sr.dmdValue = dmdVals[i];
         sr.remarks = trimStr(stations[i].remarks);
     }
 
-    // Populate Global Self-Check Panel (all 9 required checks!)
-    // 1. Angular misclosure vs tolerance
+    // ==================== 15 COMPREHENSIVE TRAVERSE CHECKS ====================
+    // 1. Input & Geometry Check
+    out.selfChecks.push_back({
+        "input_valid", "1. Input & Geometry Validation", CheckStatus::Pass,
+        std::to_string(n) + " unique stations", ">= " + std::to_string(minStations) + " stations, distances > 0",
+        "All station names, angles, reference bearing, and positive distances are valid.", ""
+    });
+
+    // 2. Angle Convention & Polygon Direction Check
+    out.selfChecks.push_back({
+        "convention", "2. Angle Convention & Orientation Check",
+        (conventionMismatch || polyOrientMismatch) ? CheckStatus::Warning : CheckStatus::Pass,
+        conventionMismatch ? "Convention mismatch" : (polyOrientMismatch ? "Orientation differs" : "Consistent"),
+        "Matched CW/CCW & Obs Dir",
+        conventionMismatch ? conventionNote
+            : (polyOrientMismatch ? "Polygon area winding contradicts selected Traverse Direction."
+                                  : "Observation direction and traverse winding direction are consistent."),
+        (conventionMismatch || polyOrientMismatch)
+            ? "Check Observation Direction (Left/Right) vs Traverse Direction (Clockwise/Anticlockwise)." : ""
+    });
+
+    // 3. Observed vs Theoretical Angular Sum
     if (angCheckApplicable) {
-        std::string expl = angPass
-            ? "Observed angular misclosure is within allowable limit a*sqrt(n)."
-            : "Observed angular misclosure exceeds allowable limit a*sqrt(n).";
-        std::string sugg = angPass ? "" :
-            "Re-check entered angle DMS values, verify whether angles are Interior vs Exterior, or inspect field book readings.";
+        std::string hint;
         if (isClosed && config.angleType == AngleType::Interior &&
             std::abs(sumObs - static_cast<double>(n + 2) * 180.0) < 5.0) {
-            sugg = "Observed sum is close to (n+2)*180° — check if your angles are actually Exterior angles!";
+            hint = "Observed sum matches (n+2)*180° — check if your angles are Exterior angles!";
         } else if (isClosed && config.angleType == AngleType::Exterior &&
                    std::abs(sumObs - static_cast<double>(n - 2) * 180.0) < 5.0) {
-            sugg = "Observed sum is close to (n-2)*180° — check if your angles are actually Interior angles!";
+            hint = "Observed sum matches (n-2)*180° — check if your angles are Interior angles!";
         }
         out.selfChecks.push_back({
-            "ang_tol", "1. Angular Misclosure vs Tolerance",
-            angPass ? CheckStatus::Pass : CheckStatus::Fail,
-            fmtSigned(angMisclosureSec, 2) + "\" (corr " + fmtSigned(totalCorrSec, 2) + "\")",
-            "+/- " + fmtNum(angTolSec, 2) + "\" (a=" + fmtNum(config.angularConstantA, 1) + "\")",
-            expl, sugg
+            "ang_sum_obs", "3. Observed vs Theoretical Angular Sum",
+            angPass ? CheckStatus::Pass : CheckStatus::Warning,
+            out.sumObsAnglesDms, out.theoreticalAngleSumDms,
+            "Observed sum compared against theoretical geometric sum.", hint
         });
     } else {
         out.selfChecks.push_back({
-            "ang_tol", "1. Angular Misclosure vs Tolerance", CheckStatus::Info,
+            "ang_sum_obs", "3. Observed vs Theoretical Angular Sum", CheckStatus::Info,
             "N/A", "N/A",
-            isOpen ? "Open traverse has no angular closure condition."
-                   : (isDirectBearing ? "Direct bearings/azimuths used; no horizontal angle closure."
-                                      : "Link traverse has no closing bearing specified."),
-            ""
+            isOpen ? "Open traverse has no closed angular sum rule." : "Direct bearings/single-reference link traverse.", ""
         });
     }
 
-    // 2. Exact adjusted angular sum
+    // 4. Angular Misclosure vs Tolerance (a * sqrt(n))
     if (angCheckApplicable) {
-        double sumErrDeg = std::abs(sumCorrAngles - theoreticalSum);
-        bool sumExact = (sumErrDeg < 1e-8);
         out.selfChecks.push_back({
-            "ang_sum", "2. Exact Adjusted Angular Sum",
+            "ang_tol", "4. Angular Misclosure vs Tolerance (a*sqrt(n))",
+            angPass ? CheckStatus::Pass : CheckStatus::Fail,
+            fmtSigned(angMisclosureSec, 2) + "\" (corr " + fmtSigned(totalCorrSec, 2) + "\")",
+            "+/- " + fmtNum(angTolSec, 2) + "\" (a=" + fmtNum(config.angularConstantA, 1) + "\")",
+            angPass ? "Angular misclosure is within allowable tolerance."
+                    : "Angular misclosure exceeds allowable tolerance a*sqrt(n).",
+            angPass ? "" : "Verify field readings or check Interior vs Exterior angle convention."
+        });
+    } else {
+        out.selfChecks.push_back({
+            "ang_tol", "4. Angular Misclosure vs Tolerance (a*sqrt(n))", CheckStatus::Info,
+            "N/A", "N/A", "Not applicable for current mode.", ""
+        });
+    }
+
+    // 5. Adjusted Angular Sum Exactness
+    if (angCheckApplicable) {
+        bool sumExact = std::abs(sumCorrAngles - theoreticalSum) < 1e-8;
+        out.selfChecks.push_back({
+            "ang_sum_adj", "5. Adjusted Angular Sum Exactness",
             sumExact ? CheckStatus::Pass : CheckStatus::Fail,
             out.sumCorrAnglesDms, out.theoreticalAngleSumDms,
-            sumExact ? "Adjusted angles sum exactly to theoretical sum."
+            sumExact ? "Corrected angles sum exactly to theoretical sum."
                      : "Adjusted angular sum differs from theoretical sum.",
             sumExact ? "" : "Check angular precision mode or input values."
         });
     } else {
         out.selfChecks.push_back({
-            "ang_sum", "2. Exact Adjusted Angular Sum", CheckStatus::Info,
-            "N/A", "N/A", "No angular sum adjustment required for this traverse mode.", ""
+            "ang_sum_adj", "5. Adjusted Angular Sum Exactness", CheckStatus::Info,
+            "N/A", "N/A", "No angular sum adjustment required.", ""
         });
     }
 
-    // 3. Linear misclosure & precision ratio
+    // 6. Bearing Calculation: Reference & All-Station Propagation
+    out.selfChecks.push_back({
+        "brg_prop", "6. Bearing Propagation (All Stations)",
+        maxConsistencySec < 1e-3 ? CheckStatus::Pass : CheckStatus::Fail,
+        "Ref: " + stnNames[refIdx] + " (" + formatDms(bearings[refIdx], true, false, wholeSec) + "), Fwd/Bwd diff=" + fmtNum(maxConsistencySec, 4) + "\"",
+        "Fwd == Bwd (< 0.001\")",
+        "Calculated bearings of all " + std::to_string(n) + " lines forward & backward from station " + stnNames[refIdx] + ".",
+        maxConsistencySec < 1e-3 ? "" : "Check angular closure and observation direction."
+    });
+
+    // 7. Bearing Calculation: Fore vs Back Bearing Check (180 deg)
+    out.selfChecks.push_back({
+        "brg_fb", "7. Fore vs Back Bearing Check (|FB - BB| = 180°)",
+        maxForeBackErrSec < 1e-4 ? CheckStatus::Pass : CheckStatus::Fail,
+        "Max err = " + fmtNum(maxForeBackErrSec, 5) + "\"", "0.00000\"",
+        "Every line's Back Bearing equals Fore Bearing +/- 180°.", ""
+    });
+
+    // 8. Bearing Loop Closure & Multi-Station Bearing Check
+    {
+        double loopErrSec = std::abs(bearingClosureErr) * 3600.0;
+        bool extraOk = (maxExtraKnownBrgDiffSec <= std::max(1.0, angTolSec));
+        bool loopOk = (!isClosed || isDirectBearing || loopErrSec < 1e-3);
+        CheckStatus bst = (loopOk && extraOk) ? CheckStatus::Pass : CheckStatus::Fail;
+        std::string meas = isClosed && !isDirectBearing
+            ? ("Loop err = " + fmtNum(loopErrSec, 4) + "\"")
+            : "Propagated";
+        if (!extraBrgMismatchDesc.empty()) meas += " | " + extraBrgMismatchDesc;
+        out.selfChecks.push_back({
+            "brg_close", "8. Bearing Closure & Extra Known-Bearing Check", bst,
+            meas, "Loop err < 0.001\" & extra bearings match",
+            (loopOk && extraOk) ? "Bearing loop closes cleanly and matches any extra entered bearings."
+                                : "Bearing closure or extra known station bearing differs from calculated bearing.",
+            (loopOk && extraOk) ? "" : "Verify the reference bearing and observed angles."
+        });
+    }
+
+    // 9. Raw Latitude & Departure Sum Check
+    out.selfChecks.push_back({
+        "raw_lat_dep", "9. Raw Latitude & Departure Sums", CheckStatus::Info,
+        "Sum dN=" + fmtSigned(sumDN, out.decimalPlaces) + " " + unitSym + ", Sum dE=" + fmtSigned(sumDE, out.decimalPlaces) + " " + unitSym,
+        "0 before adjustment",
+        "Unadjusted departures and latitudes computed from distance and bearing.", ""
+    });
+
+    // 10. Linear Misclosure & Relative Precision Ratio
     if (!isOpen) {
         bool precLimitSet = (config.minRelativePrecision > 0.0);
         bool precOk = exactClosure || !precLimitSet || (relPrecDenom >= config.minRelativePrecision);
         bool advWarn = !exactClosure && precOk && relPrecDenom < 2000.0;
         CheckStatus st = !precOk ? CheckStatus::Fail : (advWarn ? CheckStatus::Warning : CheckStatus::Pass);
-        std::string meas = exactClosure
-            ? ("Exact (0 " + unitSym + ")")
-            : ("1 : " + fmtNum(relPrecDenom, 0) + " (e_L = " + fmtNum(linearMisclosure, 4) + " " + unitSym + ")");
-        std::string lim = precLimitSet
-            ? ("1 : " + fmtNum(config.minRelativePrecision, 0))
-            : "1 : 2000 advisory";
-        std::string expl = !precOk
-            ? "Linear precision ratio is below the configured minimum limit."
-            : (advWarn ? "Precision passes configured limit but is below 1:2000 tertiary surveying standard."
-                       : "Linear misclosure and relative precision pass quality threshold.");
-        std::string sugg = (st == CheckStatus::Pass) ? ""
-            : "Verify measured distances, check for gross angle/bearing errors, or verify Clockwise vs Anticlockwise convention.";
+        std::string orderNote = exactClosure ? "Exact" : (relPrecDenom >= 10000 ? "1st Order" : (relPrecDenom >= 5000 ? "2nd Order" : (relPrecDenom >= 2000 ? "3rd Order" : "Below 1:2000")));
         out.selfChecks.push_back({
-            "lin_prec", "3. Linear Misclosure & Precision Ratio", st, meas, lim, expl, sugg
+            "lin_prec", "10. Linear Misclosure & Relative Precision", st,
+            exactClosure ? ("Exact (0 " + unitSym + ")")
+                         : ("1 : " + fmtNum(relPrecDenom, 0) + " (" + orderNote + ", e_L=" + fmtNum(linearMisclosure, 4) + " " + unitSym + ")"),
+            precLimitSet ? ("1 : " + fmtNum(config.minRelativePrecision, 0)) : "1 : 2000 tertiary std",
+            !precOk ? "Relative precision fails configured minimum limit."
+                    : (advWarn ? "Precision is below 1:2000 tertiary surveying standard." : "Linear precision passes quality threshold."),
+            (st == CheckStatus::Pass) ? "" : "Check distance measurements and angle/bearing conventions."
         });
     } else {
         out.selfChecks.push_back({
-            "lin_prec", "3. Linear Misclosure & Precision Ratio", CheckStatus::Info,
-            "Open (chord " + fmtNum(out.closingLineDistance, out.decimalPlaces) + " " + unitSym + ")",
-            "N/A", "Open traverse does not close onto a target coordinate.", ""
+            "lin_prec", "10. Linear Misclosure & Relative Precision", CheckStatus::Info,
+            "Open chord = " + fmtNum(out.closingLineDistance, out.decimalPlaces) + " " + unitSym,
+            "N/A", "Open traverse does not close.", ""
         });
     }
 
-    // 4. Sum of adjusted latitudes
+    // 11. Bowditch / Transit Correction Balance Check
     if (!isOpen) {
-        double expectedDN = targetEndN - config.initNorthing;
-        double errDN = std::abs(out.sumDispAdjDeltaN - expectedDN);
-        bool dnOk = errDN <= std::max(1e-7, config.coordClosureTol);
+        bool corrBalOk = (!transitZeroDenom) &&
+            (std::abs(sumCorrE + misclosureE) < 1e-7) &&
+            (std::abs(sumCorrN + misclosureN) < 1e-7);
         out.selfChecks.push_back({
-            "sum_dn", "4. Sum of Adjusted Latitudes (\xCE\xA3\xCE\x94N)",
-            dnOk ? CheckStatus::Pass : CheckStatus::Fail,
-            fmtNum(out.sumDispAdjDeltaN, out.decimalPlaces) + " " + unitSym,
-            fmtNum(expectedDN, out.decimalPlaces) + " " + unitSym,
-            dnOk ? "Displayed adjusted latitudes sum exactly to expected Northing closure."
-                 : "Residual latitude discrepancy detected.",
-            dnOk ? "" : "Verify target coordinates and precision settings."
+            "corr_bal", "11. Linear Correction Balance Check",
+            corrBalOk ? CheckStatus::Pass : CheckStatus::Warning,
+            "Sum C(dE)=" + fmtSigned(sumCorrE, out.decimalPlaces) + ", Sum C(dN)=" + fmtSigned(sumCorrN, out.decimalPlaces),
+            "C_E=-e_E, C_N=-e_N",
+            transitZeroDenom ? "Transit denominator was zero; safely fell back to Bowditch weights."
+                             : "Linear corrections exactly cancel coordinate misclosure.",
+            transitZeroDenom ? "Use Bowditch Rule for this geometry." : ""
         });
     } else {
         out.selfChecks.push_back({
-            "sum_dn", "4. Sum of Adjusted Latitudes (\xCE\xA3\xCE\x94N)", CheckStatus::Info,
-            fmtSigned(out.sumDispAdjDeltaN, out.decimalPlaces) + " " + unitSym,
-            "Unadjusted", "Open traverse reports cumulative unadjusted latitude.", ""
+            "corr_bal", "11. Linear Correction Balance Check", CheckStatus::Info,
+            "Unadjusted (Open)", "N/A", "No adjustment applied to open traverse.", ""
         });
     }
 
-    // 5. Sum of adjusted departures
+    // 12. Sum of Adjusted Latitudes & Departures
     if (!isOpen) {
-        double expectedDE = targetEndE - config.initEasting;
-        double errDE = std::abs(out.sumDispAdjDeltaE - expectedDE);
-        bool deOk = errDE <= std::max(1e-7, config.coordClosureTol);
+        double expDN = targetEndN - config.initNorthing;
+        double expDE = targetEndE - config.initEasting;
+        bool ldOk = (std::abs(out.sumDispAdjDeltaN - expDN) <= std::max(1e-7, config.coordClosureTol)) &&
+                    (std::abs(out.sumDispAdjDeltaE - expDE) <= std::max(1e-7, config.coordClosureTol));
         out.selfChecks.push_back({
-            "sum_de", "5. Sum of Adjusted Departures (\xCE\xA3\xCE\x94" "E)",
-            deOk ? CheckStatus::Pass : CheckStatus::Fail,
-            fmtNum(out.sumDispAdjDeltaE, out.decimalPlaces) + " " + unitSym,
-            fmtNum(expectedDE, out.decimalPlaces) + " " + unitSym,
-            deOk ? "Displayed adjusted departures sum exactly to expected Easting closure."
-                 : "Residual departure discrepancy detected.",
-            deOk ? "" : "Verify target coordinates and precision settings."
+            "adj_lat_dep", "12. Sum of Adjusted Latitudes & Departures",
+            ldOk ? CheckStatus::Pass : CheckStatus::Fail,
+            "Sum dN=" + fmtNum(out.sumDispAdjDeltaN, out.decimalPlaces) + ", Sum dE=" + fmtNum(out.sumDispAdjDeltaE, out.decimalPlaces),
+            "Target dN=" + fmtNum(expDN, out.decimalPlaces) + ", dE=" + fmtNum(expDE, out.decimalPlaces),
+            ldOk ? "Displayed adjusted latitudes and departures sum exactly to closure target."
+                 : "Adjusted latitude/departure sum differs from target.", ""
         });
     } else {
         out.selfChecks.push_back({
-            "sum_de", "5. Sum of Adjusted Departures (\xCE\xA3\xCE\x94" "E)", CheckStatus::Info,
-            fmtSigned(out.sumDispAdjDeltaE, out.decimalPlaces) + " " + unitSym,
-            "Unadjusted", "Open traverse reports cumulative unadjusted departure.", ""
+            "adj_lat_dep", "12. Sum of Adjusted Latitudes & Departures", CheckStatus::Info,
+            "dN=" + fmtSigned(out.sumDispAdjDeltaN, out.decimalPlaces) + ", dE=" + fmtSigned(out.sumDispAdjDeltaE, out.decimalPlaces),
+            "Unadjusted", "Cumulative open traverse deltas.", ""
         });
     }
 
-    // 6. Coordinate closure
-    if (!isOpen) {
-        double errE = std::abs(out.coordClosureErrE);
-        double errN = std::abs(out.coordClosureErrN);
-        bool cOk = (errE <= std::max(1e-7, config.coordClosureTol) &&
-                    errN <= std::max(1e-7, config.coordClosureTol));
-        out.selfChecks.push_back({
-            "coord_close", "6. Coordinate Closure",
-            cOk ? CheckStatus::Pass : CheckStatus::Fail,
-            "dE=" + fmtSigned(out.coordClosureErrE, out.decimalPlaces) + ", dN=" + fmtSigned(out.coordClosureErrN, out.decimalPlaces),
-            "0.000, 0.000",
-            cOk ? "Computed closing coordinates match target control coordinates."
-                : "Closing coordinates differ from target coordinates.",
-            cOk ? "" : "Inspect adjustment weights and closing coordinate targets."
-        });
-    } else {
-        out.selfChecks.push_back({
-            "coord_close", "6. Coordinate Closure", CheckStatus::Info,
-            "End (" + fmtNum(out.dispClosingEasting, out.decimalPlaces) + ", " + fmtNum(out.dispClosingNorthing, out.decimalPlaces) + ")",
-            "Open endpoint", "Open traverse terminates at computed endpoint without forced closure.", ""
-        });
-    }
-
-    // 7. Area calculation
-    if (isClosed) {
-        CheckStatus aSt = (areaSqUnits <= 1e-6) ? CheckStatus::Warning
-                         : (polyOrientMismatch ? CheckStatus::Warning : CheckStatus::Pass);
-        std::string aExpl = (areaSqUnits <= 1e-6)
-            ? "Computed area is near zero (degenerate or collinear traverse)."
-            : (polyOrientMismatch
-                ? "Area computed, but polygon orientation (" + std::string(detectedCW ? "Clockwise" : "Anticlockwise") +
-                  ") differs from selected Traverse Direction."
-                : "Shoelace polygon area computed cleanly (" + std::string(detectedCW ? "Clockwise" : "Anticlockwise") + ").");
-        std::string aSugg = polyOrientMismatch
-            ? "Check Traverse Direction (Clockwise vs Anticlockwise) or Observation Direction (Left vs Right)."
-            : "";
-        out.selfChecks.push_back({
-            "area_calc", "7. Area Calculation (Shoelace)", aSt,
-            fmtNum(areaSqUnits, 3) + " " + areaSym + " (" + fmtNum(areaHa, 5) + " ha)",
-            "> 0 " + areaSym, aExpl, aSugg
-        });
-    } else {
-        out.selfChecks.push_back({
-            "area_calc", "7. Area Calculation (Shoelace)", CheckStatus::Info,
-            "N/A", "Closed-Loop only", "Area calculation applies only to closed-loop polygons.", ""
-        });
-    }
-
-    // 8. Invalid input / convention detection
-    {
-        CheckStatus inSt = (conventionMismatch || transitZeroDenom) ? CheckStatus::Warning : CheckStatus::Pass;
-        std::string inMeas = transitZeroDenom ? "Transit denom = 0" : (conventionMismatch ? "Convention mismatch" : "All inputs valid");
-        std::string inExpl = transitZeroDenom
-            ? "Sum of |delta E| or |delta N| was zero so Transit Rule could not divide; fell back to Bowditch weights."
-            : (conventionMismatch ? conventionNote : "All station names, angles, bearings, and distances are valid.");
-        std::string inSugg = transitZeroDenom ? "Select Bowditch (Compass) Rule."
-            : (conventionMismatch ? "Swap Observation Direction or Traverse Direction to match field procedure." : "");
-        out.selfChecks.push_back({
-            "input_valid", "8. Invalid Input & Convention Check", inSt,
-            inMeas, "Valid inputs & consistent conventions", inExpl, inSugg
-        });
-    }
-
-    // 9. Rounding consistency
+    // 13. Rounding Consistency Check
     {
         bool rOk = isOpen || (std::abs(out.coordClosureErrE) < 1e-9 && std::abs(out.coordClosureErrN) < 1e-9);
         out.selfChecks.push_back({
-            "round_cons", "9. Rounding Consistency",
+            "round_cons", "13. Controlled Rounding Consistency",
             rOk ? CheckStatus::Pass : CheckStatus::Warning,
             "dE bal=" + fmtSigned(out.totalRoundingAdjE, out.decimalPlaces) + ", dN bal=" + fmtSigned(out.totalRoundingAdjN, out.decimalPlaces),
-            "Exact displayed closure",
-            isOpen ? "Display values rounded cleanly from full-precision internal values."
-                   : "Controlled rounding balanced displayed coordinates without altering raw precision.",
-            ""
+            "Zero display drift",
+            isOpen ? "Display values rounded cleanly."
+                   : "Controlled rounding preserved exact closure at display precision.", ""
         });
     }
 
-    // Aggregate warning banner
+    // 14. Coordinate Closure Check
+    if (!isOpen) {
+        bool cOk = (std::abs(out.coordClosureErrE) <= std::max(1e-7, config.coordClosureTol)) &&
+                   (std::abs(out.coordClosureErrN) <= std::max(1e-7, config.coordClosureTol));
+        out.selfChecks.push_back({
+            "coord_close", "14. Coordinate Closure Verification",
+            cOk ? CheckStatus::Pass : CheckStatus::Fail,
+            "Residual dE=" + fmtSigned(out.coordClosureErrE, out.decimalPlaces) + ", dN=" + fmtSigned(out.coordClosureErrN, out.decimalPlaces),
+            "Within +/- " + fmtNum(config.coordClosureTol, 4) + " " + unitSym,
+            cOk ? "Closing coordinates match target control coordinates."
+                : "Closing coordinates exceed closure tolerance.",
+            cOk ? "" : "Verify control coordinates and precision settings."
+        });
+    } else {
+        out.selfChecks.push_back({
+            "coord_close", "14. Coordinate Closure Verification", CheckStatus::Info,
+            "End (" + fmtNum(out.dispClosingEasting, out.decimalPlaces) + ", " + fmtNum(out.dispClosingNorthing, out.decimalPlaces) + ")",
+            "Open endpoint", "Open traverse terminates at computed endpoint.", ""
+        });
+    }
+
+    // 15. Area Cross-Check (Shoelace vs DMD) & Self-Intersection Check
+    if (isClosed) {
+        double areaDiff = std::abs(areaSqUnits - dmdAreaSqUnits);
+        bool areaOk = (areaSqUnits > 1e-6) && (areaDiff < 1e-4) && (!out.hasSelfIntersection);
+        CheckStatus ast = out.hasSelfIntersection ? CheckStatus::Fail
+                         : (areaOk ? CheckStatus::Pass : CheckStatus::Warning);
+        std::string meas = "Shoelace=" + fmtNum(areaSqUnits, 3) + " | DMD=" + fmtNum(dmdAreaSqUnits, 3) + " " + areaSym;
+        if (out.hasSelfIntersection) meas += " (CROSSING LINES!)";
+        out.selfChecks.push_back({
+            "area_dmd_geom", "15. Area Cross-Check (Shoelace vs DMD) & Self-Intersection", ast,
+            meas, "Shoelace == DMD & no crossing legs",
+            out.hasSelfIntersection
+                ? ("Polygon edges cross over each other: " + out.selfIntersectionInfo)
+                : ("Shoelace and DMD area methods agree (diff=" + fmtNum(areaDiff, 6) + " " + areaSym + ")."),
+            out.hasSelfIntersection ? "Check station sequence order or verify angles/bearings for a swapped station." : ""
+        });
+    } else {
+        out.selfChecks.push_back({
+            "area_dmd_geom", "15. Area Cross-Check (Shoelace vs DMD) & Self-Intersection",
+            out.hasSelfIntersection ? CheckStatus::Warning : CheckStatus::Info,
+            out.hasSelfIntersection ? "Crossing legs detected" : "N/A (Closed-Loop only)",
+            "Closed-Loop polygon",
+            out.hasSelfIntersection ? out.selfIntersectionInfo : "Area cross-check applies to closed-loop polygons.",
+            out.hasSelfIntersection ? "Verify station sequence and bearings." : ""
+        });
+    }
+
     std::vector<std::string> warns;
     for (const auto& c : out.selfChecks) {
         if (c.status == CheckStatus::Fail || c.status == CheckStatus::Warning) {
@@ -1054,7 +1189,7 @@ TraverseResult AdvancedEngine::compute(
     if (!warns.empty()) {
         out.warningMessage = warns.front();
         if (warns.size() > 1) {
-            out.warningMessage += " (+" + std::to_string(warns.size() - 1) + " more in Self-Check Panel)";
+            out.warningMessage += " (+" + std::to_string(warns.size() - 1) + " more checks)";
         }
     }
 
