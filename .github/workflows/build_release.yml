@@ -1,4 +1,4 @@
-﻿name: Build & Publish Traverse Calculator v3 (APK, EXE, AppImage)
+﻿name: Build & Publish Traverse Calculator Survey (APK, EXE, AppImage)
 
 on:
   push:
@@ -40,13 +40,13 @@ jobs:
           npm run test:rpc
           npm run build:linux
           FOUND=$(ls -1 dist/*.AppImage | head -n 1)
-          mv "$FOUND" ../TraverseCalculator-v3-x86_64.AppImage
-          ls -lh ../TraverseCalculator-v3-x86_64.AppImage
+          mv "$FOUND" ../TraverseCalculatorSurvey-x86_64.AppImage
+          ls -lh ../TraverseCalculatorSurvey-x86_64.AppImage
 
       - uses: actions/upload-artifact@v4
         with:
           name: linux-appimage
-          path: TraverseCalculator-v3-x86_64.AppImage
+          path: TraverseCalculatorSurvey-x86_64.AppImage
 
   build-windows-exe:
     runs-on: windows-latest
@@ -75,16 +75,16 @@ jobs:
           npm run test:rpc
           npm run build:win
           Get-ChildItem dist
-          Copy-Item "dist/*Setup*.exe" "../TraverseCalculator-v3-Windows-x64-Setup.exe" -Force
-          Copy-Item "dist/*Portable*.exe" "../TraverseCalculator-v3-Windows-x64-Portable.exe" -Force
-          Get-ChildItem ../TraverseCalculator-v3-Windows*
+          Copy-Item "dist/*Setup*.exe" "../TraverseCalculatorSurvey-Windows-x64-Setup.exe" -Force
+          Copy-Item "dist/*Portable*.exe" "../TraverseCalculatorSurvey-Windows-x64-Portable.exe" -Force
+          Get-ChildItem ../TraverseCalculatorSurvey-Windows*
 
       - uses: actions/upload-artifact@v4
         with:
           name: windows-exe
           path: |
-            TraverseCalculator-v3-Windows-x64-Setup.exe
-            TraverseCalculator-v3-Windows-x64-Portable.exe
+            TraverseCalculatorSurvey-Windows-x64-Setup.exe
+            TraverseCalculatorSurvey-Windows-x64-Portable.exe
 
   build-android-apk:
     runs-on: ubuntu-24.04
@@ -127,16 +127,16 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --out TraverseCalculator-v3-Android.apk \
+            --out TraverseCalculatorSurvey-Android.apk \
             aligned.apk
-          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs TraverseCalculator-v3-Android.apk
-          "$BUILD_TOOLS/aapt2" dump badging TraverseCalculator-v3-Android.apk | grep -E "package:|native-code:|sdkVersion|targetSdkVersion|launchable-activity"
-          ls -lh TraverseCalculator-v3-Android.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs TraverseCalculatorSurvey-Android.apk
+          "$BUILD_TOOLS/aapt2" dump badging TraverseCalculatorSurvey-Android.apk | grep -E "package:|native-code:|sdkVersion|targetSdkVersion|launchable-activity"
+          ls -lh TraverseCalculatorSurvey-Android.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: TraverseCalculator-v3-Android.apk
+          path: TraverseCalculatorSurvey-Android.apk
 
   publish-release:
     needs: [build-linux-appimage, build-windows-exe, build-android-apk]
@@ -146,23 +146,23 @@ jobs:
         with:
           path: release_assets
 
-      - name: Publish GitHub Release v3
+      - name: Publish GitHub Release Traverse Calculator Survey
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3
-          name: Traverse Calculator v3
+          tag_name: v3.1.0
+          name: Traverse Calculator Survey
           draft: false
           prerelease: false
           body: |
-            ## Traverse Calculator v3 (Node.js GUI + C++17 Backend)
+            ## Traverse Calculator Survey (Node.js GUI + C++17 Backend)
             Simple, offline-first cross-platform surveying traverse computation software.
 
             ### Downloads
-            - **Android**: `TraverseCalculator-v3-Android.apk` (Multi-ABI: `arm64-v8a` + `armeabi-v7a`, signed & verified)
-            - **Windows (x64)**: `TraverseCalculator-v3-Windows-x64-Setup.exe` (installer) or `TraverseCalculator-v3-Windows-x64-Portable.exe` (standalone portable)
-            - **Linux (x86_64)**: `TraverseCalculator-v3-x86_64.AppImage` (`chmod +x TraverseCalculator-v3-x86_64.AppImage && ./TraverseCalculator-v3-x86_64.AppImage`)
+            - **Android**: `TraverseCalculatorSurvey-Android.apk` (Multi-ABI: `arm64-v8a` + `armeabi-v7a`, signed & verified)
+            - **Windows (x64)**: `TraverseCalculatorSurvey-Windows-x64-Setup.exe` (installer) or `TraverseCalculatorSurvey-Windows-x64-Portable.exe` (standalone portable)
+            - **Linux (x86_64)**: `TraverseCalculatorSurvey-x86_64.AppImage` (`chmod +x TraverseCalculatorSurvey-x86_64.AppImage && ./TraverseCalculatorSurvey-x86_64.AppImage`)
           files: |
-            release_assets/linux-appimage/TraverseCalculator-v3-x86_64.AppImage
-            release_assets/windows-exe/TraverseCalculator-v3-Windows-x64-Setup.exe
-            release_assets/windows-exe/TraverseCalculator-v3-Windows-x64-Portable.exe
-            release_assets/android-apk/TraverseCalculator-v3-Android.apk
+            release_assets/linux-appimage/TraverseCalculatorSurvey-x86_64.AppImage
+            release_assets/windows-exe/TraverseCalculatorSurvey-Windows-x64-Setup.exe
+            release_assets/windows-exe/TraverseCalculatorSurvey-Windows-x64-Portable.exe
+            release_assets/android-apk/TraverseCalculatorSurvey-Android.apk

@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
-Name "Traverse Calculator v3.0.0"
-OutFile "..\..\TraverseCalculator-v3-Windows-x64-Setup.exe"
+Name "Traverse Calculator Survey"
+OutFile "..\..\TraverseCalculatorSurvey-Windows-x64-Setup.exe"
 InstallDir "$PROGRAMFILES64\TraverseCalculator"
 InstallDirRegKey HKCU "Software\TraverseCalculator" ""
 RequestExecutionLevel user
@@ -19,14 +19,14 @@ RequestExecutionLevel user
 Section "Install"
   SetOutPath "$INSTDIR"
   File /r "..\..\dist_win\*.*"
-  CreateDirectory "$SMPROGRAMS\Traverse Calculator"
-  CreateShortcut "$SMPROGRAMS\Traverse Calculator\Traverse Calculator.lnk" "$INSTDIR\traverse_calculator.exe"
-  CreateShortcut "$DESKTOP\Traverse Calculator.lnk" "$INSTDIR\traverse_calculator.exe"
+  CreateDirectory "$SMPROGRAMS\Traverse Calculator Survey"
+  CreateShortcut "$SMPROGRAMS\Traverse Calculator Survey\Traverse Calculator Survey.lnk" "$INSTDIR\traverse_calculator.exe"
+  CreateShortcut "$DESKTOP\Traverse Calculator Survey.lnk" "$INSTDIR\traverse_calculator.exe"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 SectionEnd
 
 Section "Uninstall"
-  Delete "$DESKTOP\Traverse Calculator.lnk"
-  RMDir /r "$SMPROGRAMS\Traverse Calculator"
+  Delete "$DESKTOP\Traverse Calculator Survey.lnk"
+  RMDir /r "$SMPROGRAMS\Traverse Calculator Survey"
   RMDir /r "$INSTDIR"
 SectionEnd

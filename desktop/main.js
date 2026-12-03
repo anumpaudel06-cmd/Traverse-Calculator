@@ -79,7 +79,7 @@ function createWindow() {
     height: 820,
     minWidth: 760,
     minHeight: 540,
-    title: 'Traverse Computation',
+    title: 'Traverse Calculator Survey',
     icon: path.join(__dirname, '..', 'resources', 'icons', 'app_icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
