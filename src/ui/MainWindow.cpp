@@ -25,6 +25,8 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QSaveFile>
+#include <QScrollArea>
+#include <QScroller>
 #include <QShortcut>
 #include <QStatusBar>
 #include <QToolBar>
@@ -64,8 +66,16 @@ void MainWindow::setupUi() {
     rootLay->setContentsMargins(6, 6, 6, 6);
     rootLay->setSpacing(6);
 
-    // Responsive Top Action & Version Bar
-    auto* topWrap = new QWidget(central);
+    // Responsive Top Action & Version Bar (horizontally scrollable on narrow mobile screens)
+    auto* topScroll = new QScrollArea(central);
+    topScroll->setWidgetResizable(true);
+    topScroll->setFrameShape(QFrame::NoFrame);
+    topScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    topScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    topScroll->setFixedHeight(44);
+    QScroller::grabGesture(topScroll->viewport(), QScroller::LeftMouseButtonGesture);
+
+    auto* topWrap = new QWidget(topScroll);
     auto* topLay = new QHBoxLayout(topWrap);
     topLay->setContentsMargins(4, 2, 4, 2);
     topLay->setSpacing(6);
@@ -120,7 +130,8 @@ void MainWindow::setupUi() {
     topLay->addWidget(btnProjects);
     topLay->addWidget(btnImport);
     topLay->addWidget(btnExport);
-    rootLay->addWidget(topWrap);
+    topScroll->setWidget(topWrap);
+    rootLay->addWidget(topScroll);
 
     // Validation / Advisory Banner
     m_bannerLabel = new QLabel(central);
@@ -505,12 +516,24 @@ void MainWindow::onSaveJsonFile() {
         defaultName, "Traverse Project (*.json *.travproj)");
     if (path.isEmpty()) return;
 
+    QByteArray jsonBytes = JsonStorage::serializeProjectJson(m_project);
+    if (path.startsWith("content://")) {
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(jsonBytes) != jsonBytes.size()) {
+            QMessageBox::warning(this, "Save Failed", "Cannot write to selected Android URI.");
+            return;
+        }
+        f.close();
+        statusBar()->showMessage("Saved project to " + path, 4000);
+        return;
+    }
+
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly)) {
         QMessageBox::warning(this, "Save Failed", "Cannot open file for writing.");
         return;
     }
-    f.write(JsonStorage::serializeProjectJson(m_project));
+    f.write(jsonBytes);
     if (!f.commit()) {
         QMessageBox::warning(this, "Save Failed", "Atomic write failed.");
         return;

@@ -110,12 +110,8 @@ QByteArray readZipEntry(mz_zip_archive& zip, const QString& entryName) {
 
 bool writeZipXlsx(const QString& filePath, const QVector<QPair<QString, QByteArray>>& entries, QString& outError) {
     mz_zip_archive zip{};
-    QByteArray nativePath = QFile::encodeName(filePath);
-
-    QString tmpPath = filePath + ".tmp_xlsx";
-    QByteArray tmpNative = QFile::encodeName(tmpPath);
-    if (!mz_zip_writer_init_file(&zip, tmpNative.constData(), 0)) {
-        outError = "Failed to initialize XLSX writer for " + filePath;
+    if (!mz_zip_writer_init_heap(&zip, 0, 0)) {
+        outError = "Failed to initialize in-memory XLSX writer.";
         return false;
     }
 
@@ -125,24 +121,43 @@ bool writeZipXlsx(const QString& filePath, const QVector<QPair<QString, QByteArr
                                    e.second.constData(), static_cast<size_t>(e.second.size()),
                                    MZ_DEFAULT_COMPRESSION)) {
             mz_zip_writer_end(&zip);
-            QFile::remove(tmpPath);
             outError = "Failed writing XLSX entry: " + e.first;
             return false;
         }
     }
 
-    if (!mz_zip_writer_finalize_archive(&zip)) {
+    void* heapBuf = nullptr;
+    size_t heapSize = 0;
+    if (!mz_zip_writer_finalize_heap_archive(&zip, &heapBuf, &heapSize)) {
         mz_zip_writer_end(&zip);
-        QFile::remove(tmpPath);
         outError = "Failed finalizing XLSX archive.";
         return false;
     }
+    QByteArray outBytes(static_cast<const char*>(heapBuf), static_cast<int>(heapSize));
+    mz_free(heapBuf);
     mz_zip_writer_end(&zip);
 
-    if (QFile::exists(filePath)) QFile::remove(filePath);
-    if (!QFile::rename(tmpPath, filePath)) {
-        QFile::remove(tmpPath);
-        outError = "Failed moving XLSX file into place: " + filePath;
+    if (filePath.startsWith("content://")) {
+        QFile f(filePath);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            outError = "Failed opening destination URI for writing: " + filePath;
+            return false;
+        }
+        if (f.write(outBytes) != outBytes.size()) {
+            outError = "Failed writing XLSX bytes to URI: " + filePath;
+            return false;
+        }
+        f.close();
+        return true;
+    }
+
+    QSaveFile sf(filePath);
+    if (!sf.open(QIODevice::WriteOnly)) {
+        outError = "Failed opening XLSX file for writing: " + filePath;
+        return false;
+    }
+    if (sf.write(outBytes) != outBytes.size() || !sf.commit()) {
+        outError = "Failed committing XLSX file: " + filePath;
         return false;
     }
     return true;
@@ -502,9 +517,16 @@ SpreadsheetWorkbook SpreadsheetIo::readCsv(const QString& filePath) {
 
 SpreadsheetWorkbook SpreadsheetIo::readXlsx(const QString& filePath) {
     SpreadsheetWorkbook wb;
+    QFile f(filePath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        wb.errorMessage = "Failed to open XLSX file: " + filePath;
+        return wb;
+    }
+    QByteArray zipBytes = f.readAll();
+    f.close();
+
     mz_zip_archive zip{};
-    QByteArray nativePath = QFile::encodeName(filePath);
-    if (!mz_zip_reader_init_file(&zip, nativePath.constData(), 0)) {
+    if (!mz_zip_reader_init_mem(&zip, zipBytes.constData(), static_cast<size_t>(zipBytes.size()), 0)) {
         wb.errorMessage = "Failed to open XLSX archive (file may be corrupted or not an .xlsx file).";
         return wb;
     }
@@ -1156,14 +1178,26 @@ bool SpreadsheetIo::exportCsv(
         out += cols.join(',') + "\n";
     }
 
+    static const unsigned char bom[3] = {0xEF, 0xBB, 0xBF};
+    QByteArray payload(reinterpret_cast<const char*>(bom), 3);
+    payload.append(out.toUtf8());
+
+    if (filePath.startsWith("content://")) {
+        QFile f(filePath);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(payload) != payload.size()) {
+            outError = "Failed writing CSV to URI: " + filePath;
+            return false;
+        }
+        f.close();
+        return true;
+    }
+
     QSaveFile file(filePath);
     if (!file.open(QIODevice::WriteOnly)) {
         outError = "Failed to open CSV file for writing: " + filePath;
         return false;
     }
-    static const unsigned char bom[3] = {0xEF, 0xBB, 0xBF};
-    file.write(reinterpret_cast<const char*>(bom), 3);
-    file.write(out.toUtf8());
+    file.write(payload);
     if (!file.commit()) {
         outError = "Failed committing CSV file: " + filePath;
         return false;

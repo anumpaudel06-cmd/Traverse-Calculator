@@ -95,6 +95,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist_win | Out-Null
           Copy-Item build-win/traverse_calculator.exe dist_win/traverse_calculator.exe
           windeployqt --release --no-translations dist_win/traverse_calculator.exe
+          # Bundle MSVC C++ runtime DLLs so EXE runs on PCs without VC++ Redistributable installed
+          if ($env:VCToolsRedistDir) {
+            $crtDirs = Get-ChildItem -Path "$($env:VCToolsRedistDir)\x64" -Directory -Filter "Microsoft.VC*.CRT" -ErrorAction SilentlyContinue
+            foreach ($d in $crtDirs) {
+              Copy-Item "$($d.FullName)\*.dll" dist_win/ -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Get-ChildItem dist_win
           Compress-Archive -Path "dist_win/*" -DestinationPath "TraverseCalculator-v3-Windows-x64-Portable.zip" -Force
           $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
           if (!(Test-Path $makensis)) {
@@ -152,6 +160,14 @@ jobs:
           target: desktop
           arch: linux_gcc_64
 
+      - name: Install Qt ${{ env.QT_VERSION }} (Android armeabi-v7a)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: android
+          arch: android_armv7
+
       - name: Install Qt ${{ env.QT_VERSION }} (Android arm64_v8a)
         uses: jurplel/install-qt-action@v4
         with:
@@ -160,32 +176,43 @@ jobs:
           target: android
           arch: android_arm64_v8a
 
-      - name: Configure & Build Android APK
+      - name: Configure & Build Android APK (Multi-ABI)
         env:
           ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/26.1.10909125
         run: |
           echo "QT_ROOT_DIR=$QT_ROOT_DIR QT_HOST_PATH=$QT_HOST_PATH"
+          ls -la "$(dirname "$QT_ROOT_DIR")"
           "$QT_ROOT_DIR/bin/qt-cmake" \
             -S . -B build-android -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DQT_HOST_PATH="$QT_HOST_PATH" \
             -DANDROID_SDK_ROOT="${ANDROID_HOME}" \
             -DANDROID_NDK_ROOT="${ANDROID_NDK_ROOT}" \
-            -DANDROID_ABI=arm64-v8a \
+            -DQT_ANDROID_BUILD_ALL_ABIS=TRUE \
             -DBUILD_TESTS=OFF
           cmake --build build-android --parallel
           cmake --build build-android --target apk
 
-      - name: Sign & Prepare APK
+      - name: Zipalign, Sign & Verify APK
         run: |
-          APK_RAW=$(find build-android -name "*.apk" | head -n 1)
+          APK_RAW=$(find build-android -name "*.apk" | sort | head -n 1)
           echo "Found APK: $APK_RAW"
-          if [[ "$APK_RAW" == *"unsigned"* ]]; then
-            keytool -genkeypair -v -keystore release.keystore -alias traverse -keyalg RSA -keysize 2048 -validity 10000 -storepass traverse123 -keypass traverse123 -dname "CN=TraverseCalculator,O=Geomatics,C=NP"
-            ${ANDROID_HOME}/build-tools/34.0.0/apksigner sign --ks release.keystore --ks-pass pass:traverse123 --key-pass pass:traverse123 --out TraverseCalculator-v3-Android.apk "$APK_RAW"
-          else
-            cp "$APK_RAW" TraverseCalculator-v3-Android.apk
-          fi
+          test -f "$APK_RAW"
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/34.0.0"
+          "$BUILD_TOOLS/zipalign" -p -f -v 4 "$APK_RAW" aligned.apk
+          keytool -genkeypair -v -keystore release.keystore -alias traverse -keyalg RSA -keysize 2048 -validity 10000 -storepass traverse123 -keypass traverse123 -dname "CN=TraverseCalculator,O=Geomatics,C=NP"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks release.keystore \
+            --ks-key-alias traverse \
+            --ks-pass pass:traverse123 \
+            --key-pass pass:traverse123 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out TraverseCalculator-v3-Android.apk \
+            aligned.apk
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs TraverseCalculator-v3-Android.apk
+          "$BUILD_TOOLS/aapt2" dump badging TraverseCalculator-v3-Android.apk | grep -E "package:|native-code:|sdkVersion|launchable-activity"
           ls -lh TraverseCalculator-v3-Android.apk
 
       - uses: actions/upload-artifact@v4

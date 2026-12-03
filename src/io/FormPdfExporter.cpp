@@ -23,7 +23,12 @@ bool FormPdfExporter::exportPdf(
     const PdfPrintOptions& options,
     QString& outError
 ) {
-    QPdfWriter writer(filePath);
+    QFile outFile(filePath);
+    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        outError = "Failed to open PDF output file: " + filePath;
+        return false;
+    }
+    QPdfWriter writer(&outFile);
     writer.setCreator("Traverse Calculator v3");
     writer.setTitle(project.formState.formTitle);
     writer.setResolution(150);
@@ -35,7 +40,8 @@ bool FormPdfExporter::exportPdf(
     writer.setPageLayout(QPageLayout(pageSize, orient, QMarginsF(10, 10, 10, 10), QPageLayout::Millimeter));
 
     renderToPagedDevice(&writer, project, result, headers, rows);
-    if (!QFile::exists(filePath)) {
+    outFile.close();
+    if (outFile.size() <= 0) {
         outError = "Failed to generate PDF at: " + filePath;
         return false;
     }
